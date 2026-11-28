@@ -81,16 +81,17 @@ Passaggi (tre letture del file):
    un burst non viene scambiato per un salto.
 2. **Livello e rumore per canale** su finestre da 0.2 s che non attraversano i salti; media e
    deviazione standard clippate; mediana mobile su 5 finestre dentro ogni segmento. Maschera
-   automatica dei canali con gli stessi criteri del survey (oppure `--mask-file`, `--mask-chans`),
-   più due aggiunte:
-   - **più passaggi** (`--mask-passes`, default 3): dal secondo, il riferimento locale del rumore (mediana
+   automatica dei canali con gli stessi criteri del survey (oppure `--mask-file`, `--mask-chans`).
+   Due aggiunte, **disattivate di default** (la campagna di completezza misura la versione senza; da
+   validare in un lavoro successivo):
+   - **più passaggi** (`--mask-passes 3`): dal secondo, il riferimento locale del rumore (mediana
      dei canali vicini) esclude i canali già mascherati, così un blocco largo di RFI non nasconde i canali
      ai suoi bordi. I criteri globali (kurtosis, outlier) non vengono ripetuti: escludere le code ne
      restringerebbe la sigma robusta a ogni passaggio, mascherando a cascata;
-   - **RFI intermittente** (`--mask-pct`, default 90): oltre alla mediana nel tempo si usa la kurtosis
+   - **RFI intermittente** (`--mask-pct 90`): oltre alla mediana nel tempo si usa la kurtosis
      superata da almeno il 10% dei blocchi da 4 s (e da almeno 3 blocchi), così un RFI presente in una
      minoranza dei blocchi non sfugge, mentre un singolo episodio resta alla sostituzione delle celle.
-     `--mask-pct 0 --mask-passes 1` riproduce il comportamento precedente.
+     Con i default (`--mask-passes 1 --mask-pct 0`) l'output è identico a quello della versione precedente.
    Le statistiche per blocco (rumore, kurtosis, outlier) sono salvate nel `.npz` di diagnostica.
 3. **Pulizia**: normalizzazione, poi celle da 8 ms per canale con varianza (dalle differenze tra
    campioni consecutivi, insensibile ai segnali lisci) oltre 6 sigma robuste vengono sostituite con
@@ -244,11 +245,14 @@ rumore bianco l'S/N resta invariato. Tempo: circa 1 s per secondo di dati a 256 
 ```bash
 # 1. piano: 49 punti x 40 burst, distribuiti in 4 realizzazioni del file intero (min 2 s tra burst)
 python3 injection/completeness_plan.py --fil ORIGINALE.fil --outdir camp --seed 1
-# 2. per ogni realizzazione (sul cluster): iniezione, step 1-4, ricerca dopo ogni step
-bash injection/run_realization.sh ORIGINALE.fil camp/real_01.params /data/.../camp_r01 1
+# 2. per ogni realizzazione (sul cluster): iniezione, ricerche di confronto (PRESTO, IQRM),
+#    step 1-4, ricerca dopo ogni step
+STEPS="orig presto iqrm step1 step2 step3 step4" \
+    bash injection/run_realization.sh ORIGINALE.fil camp/real_01.params /data/.../camp_r01 1
 # 3. associazione e resoconto
 python3 injection/recover.py match --plan camp/plan.csv --realization 1 --step orig R/orig \
-    --step step1 R/step1 --step step2 R/step2 --step step3 R/step3 --out camp/matched_r01.csv
+    --step presto R/presto --step iqrm R/iqrm --step step1 R/step1 --step step2 R/step2 \
+    --step step3 R/step3 --step step4 R/step4 --out camp/matched_r01.csv
 python3 injection/recover.py report --matched 'camp/matched_r*.csv' --out camp/report
 ```
 
@@ -261,4 +265,10 @@ soglia, da `*_all.cand`), frazione classificata da FETCH, e per ogni file cercat
 candidati** (selezionati e non associati ad alcun burst), in totale e con FETCH >= 0.5 e >= 0.7.
 Con un file di solo rumore (`tools/make_noise_fil.py`, `STEPS=orig`) si ottengono la completezza
 ideale e la calibrazione dell'S/N su Heimdall.
+
+Ricerche di confronto (`STEPS` con `presto` e/o `iqrm`), sul file iniettato e prima della pulizia:
+`presto` usa `FRB_HF_Finder.py --do_rfifind PRESTO` (rfifind; in Heimdall sono esclusi solo i canali,
+`-zap_chans`, non gli intervalli di tempo mascherati), `iqrm` usa `--do_rfifind IQRM` (canali sostituiti
+da iqrm_apollo su tutto il file). Lo script le esegue tramite un collegamento al file iniettato e cancella
+il file riscritto da IQRM.
 

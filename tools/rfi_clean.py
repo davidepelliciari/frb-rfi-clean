@@ -32,9 +32,9 @@ def main(argv=None):
     p.add_argument("--no-auto-mask", action="store_true", help="disattiva la maschera automatica")
     p.add_argument("--chan-z", type=float, default=d.chan_z, help=f"soglia della maschera automatica (default {d.chan_z})")
     p.add_argument("--mask-passes", type=int, default=d.mask_passes,
-                   help=f"passaggi della maschera automatica (default {d.mask_passes}; 1 = comportamento precedente)")
+                   help=f"passaggi della maschera automatica (default {d.mask_passes}; consigliato 3 per i bordi dei blocchi larghi di RFI)")
     p.add_argument("--mask-pct", type=float, default=d.mask_pct,
-                   help=f"percentile nel tempo della kurtosis per l'RFI intermittente (default {d.mask_pct:g}; 0 = disattivato)")
+                   help=f"percentile nel tempo della kurtosis per l'RFI intermittente (default {d.mask_pct:g} = disattivato; consigliato 90)")
     p.add_argument("--stat-window", type=float, default=d.stat_window, help=f"finestra delle statistiche [s] (default {d.stat_window})")
     p.add_argument("--norm-span", type=int, default=d.norm_span, help=f"finestre nella mediana mobile (default {d.norm_span})")
     p.add_argument("--cell", type=float, default=d.cell, help=f"durata delle celle [s] (default {d.cell})")

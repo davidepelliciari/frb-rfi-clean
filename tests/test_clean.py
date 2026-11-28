@@ -152,7 +152,7 @@ def test_mask_second_pass_block_edges(tmp_path):
     m1 = set(map(int, one["masked_channels"]))
     assert set(range(100, 124)) <= m1
     assert not {98, 99, 124, 125} <= m1         # al primo passaggio i bordi sfuggono
-    two = run_clean(tmp_path / "e.fil", tmp_path / "c2.fil", CleanConfig(), verbose=False, tmax=0.5)
+    two = run_clean(tmp_path / "e.fil", tmp_path / "c2.fil", CleanConfig(mask_passes=3), verbose=False, tmax=0.5)
     m2 = set(map(int, two["masked_channels"]))
     assert {98, 99, 124, 125} <= m2
     assert m2 <= set(range(96, 128)), sorted(m2)     # nessun altro canale
@@ -175,7 +175,7 @@ def test_mask_intermittent_rfi(tmp_path):
     _write_fil(tmp_path / "i.fil", x, ts)
     old = run_clean(tmp_path / "i.fil", tmp_path / "c0.fil", CleanConfig(mask_pct=0), verbose=False, tmax=0.5)
     assert "20" not in old["masked_channels"]   # la mediana nel tempo non lo vede
-    new = run_clean(tmp_path / "i.fil", tmp_path / "c1.fil", CleanConfig(), verbose=False, tmax=0.5)
+    new = run_clean(tmp_path / "i.fil", tmp_path / "c1.fil", CleanConfig(mask_pct=90), verbose=False, tmax=0.5)
     assert any("p90" in r for r in new["masked_channels"].get("20", [])), new["masked_channels"]
     assert "40" not in new["masked_channels"]
     assert set(new["masked_channels"]) == {"20"}, new["masked_channels"]

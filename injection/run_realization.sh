@@ -1,7 +1,7 @@
 #!/bin/bash
 # run_realization.sh - una realizzazione della campagna di completezza:
-#   iniezione nel file ORIGINALE -> ricerca; step 1 -> ricerca; step 2 -> ricerca; step 3 -> ricerca;
-#   step 4 -> ricerca.
+#   iniezione nel file ORIGINALE -> ricerca; [ricerche di confronto PRESTO / IQRM sul file iniettato];
+#   step 1 -> ricerca; step 2 -> ricerca; step 3 -> ricerca; step 4 -> ricerca.
 #
 # Uso:
 #   bash run_realization.sh ORIGINALE.fil real_01.params WORKDIR [SEED]
@@ -21,8 +21,13 @@
 #   CODE    cartella di frb-rfi-clean (default: quella di questo script/..)
 #   FINDER  comando di ricerca SENZA --proc_path (default: quello di produzione qui sotto)
 #   KEEP    1 = non cancellare i .fil intermedi
-#   STEPS   step su cui fare la ricerca (default "orig step1 step2 step3 step4"); con STEPS=orig ci si ferma
-#           dopo la ricerca sul file iniettato (file di riferimento di solo rumore)
+#   STEPS   ricerche da fare (default "orig step1 step2 step3 step4"). Oltre agli step:
+#             presto  ricerca sul file iniettato con FRB_HF_Finder --do_rfifind PRESTO (rfifind -> canali
+#                     esclusi in Heimdall con -zap_chans; i tempi mascherati non sono applicati)
+#             iqrm    ricerca con --do_rfifind IQRM (canali sostituiti da iqrm_apollo, nuovo .fil)
+#           Se STEPS non contiene step1..step4 ci si ferma dopo le ricerche sul file iniettato (es.
+#           STEPS=orig per il file di riferimento di solo rumore). Campagna completa:
+#           STEPS="orig presto iqrm step1 step2 step3 step4".
 set -euo pipefail
 
 if [ $# -lt 3 ]; then
@@ -36,17 +41,26 @@ STEPS=${STEPS:-"orig step1 step2 step3 step4"}
 OBS=$(basename "$(dirname "$ORIG")"); NAME=$(basename "$ORIG")
 [[ "$NAME" == *_processed.fil ]] || NAME="${NAME%.fil}_processed.fil"
 mkdir -p "$WORK/logs"; WORK=$(readlink -f "$WORK")
-for s in orig step1 step2 step3 step4; do mkdir -p "$WORK/$s/$OBS"; done
+for s in orig $STEPS step1 step2 step3 step4; do mkdir -p "$WORK/$s/$OBS"; done
 f() { echo "$WORK/$1/$OBS/$NAME"; }
 log() { echo "[$(date '+%F %T')] $*"; }
 
-search() {   # ricerca sullo step $1
-    log "ricerca su $1"
-    $FINDER --proc_path "$WORK/$1/" > "$WORK/logs/search_$1.log" 2>&1
-    if ! find "$WORK/$1" -name '*_all_candidates.csv' | grep -q .; then
-        log "ERRORE: la ricerca su $1 non ha prodotto *_all_candidates.csv (vedi $WORK/logs/search_$1.log)"
+search() {   # ricerca sullo step $1 (eventuali opzioni in piu' per FRB_HF_Finder dopo il nome)
+    local s=$1; shift
+    log "ricerca su $s $*"
+    $FINDER --proc_path "$WORK/$s/" "$@" > "$WORK/logs/search_$s.log" 2>&1
+    if ! find "$WORK/$s" -name '*_all_candidates.csv' | grep -q .; then
+        log "ERRORE: la ricerca su $s non ha prodotto *_all_candidates.csv (vedi $WORK/logs/search_$s.log)"
         exit 1
     fi
+}
+
+baseline() { # ricerca di confronto $1 (presto|iqrm) sul file iniettato, tramite un collegamento
+    local s=$1 opt=$2
+    [[ " $STEPS " == *" $s "* ]] || return 0
+    ln -sf "$(f orig)" "$(f "$s")"
+    search "$s" --do_rfifind "$opt"
+    rm -f "$(f "$s")" "$WORK/$s/$OBS/"*_IQRM.fil     # collegamento e file riscritto da IQRM
 }
 
 drop() {     # cancella il .fil dello step $1 (salvo KEEP=1)
@@ -58,8 +72,10 @@ log "iniezione"
 python3 "$CODE/injection/inject_frb.py" --fil "$ORIG" --params "$PARAMS" --out "$(f orig)" \
     --truth "$WORK/truth.csv" --seed "$SEED" -q > "$WORK/logs/inject.log" 2>&1
 [[ " $STEPS " == *" orig "* ]] && search orig
-if [ "$STEPS" = "orig" ]; then
-    drop orig; log "fatto (solo ricerca sul file iniettato)"; exit 0
+baseline presto PRESTO
+baseline iqrm IQRM
+if [[ ! " $STEPS " =~ \ step[1-4]\  ]]; then
+    drop orig; log "fatto (solo ricerche sul file iniettato)"; exit 0
 fi
 
 log "step 1"

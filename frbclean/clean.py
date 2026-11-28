@@ -54,8 +54,9 @@ class CleanConfig:
     clip_sigma: float = 3.0       # taglio per media/std clippate
     auto_mask: bool = True        # maschera automatica dei canali
     chan_z: float = 5.0           # soglia (z robusto) per la maschera automatica
-    mask_passes: int = 3          # passaggi della maschera: dal secondo i canali gia' mascherati escono dai riferimenti
-    mask_pct: float = 90.0        # percentile nel tempo della kurtosis per l'RFI intermittente (0 = disattivato)
+    # aggiornamenti della maschera, disattivati di default (versione validata dalla campagna di completezza):
+    mask_passes: int = 1          # passaggi della maschera (consigliato 3): dal secondo i canali gia' mascherati escono dai riferimenti
+    mask_pct: float = 0.0         # percentile nel tempo della kurtosis per l'RFI intermittente (consigliato 90; 0 = disattivato)
     mask_block: float = 4.0       # durata dei blocchi per le statistiche della maschera [s]
     mask_stride: int = 4          # un campione ogni mask_stride per le statistiche della maschera
     mask_chans: list = field(default_factory=list)   # canali da mascherare (indici del file)
