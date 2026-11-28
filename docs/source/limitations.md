@@ -25,8 +25,8 @@ so narrow bands and high frequencies make the problem worse.
 Expected problem regions in the DM–width plane for two L-band setups (simple model, **to be verified**
 with injection campaigns; `docs/source/scripts/dm_width_diagram.py`). Coloured areas: fraction of the
 burst removed by step 4 (≈ w / sweep). Hatched area: bursts that step 3 may remove *if they are bright
-enough to be detected at DM 0* (w > 0.7 × sweep, or DM < 20). Markers: the points of the completeness
-scans B–E, which sample these regions.
+enough to be detected at DM 0* (w > 0.7 × sweep, or DM < 20). The completeness campaign
+({doc}`completeness`) injects bursts in these regions to measure the actual losses.
 ```
 
 For pulsars with wide pulses and low DM,
