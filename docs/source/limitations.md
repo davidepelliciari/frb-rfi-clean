@@ -17,7 +17,17 @@ $$
 \Delta t \simeq 4.15\ \mathrm{ms}\ \times \mathrm{DM} \times \left[\left(\frac{f_{lo}}{\mathrm{GHz}}\right)^{-2} - \left(\frac{f_{hi}}{\mathrm{GHz}}\right)^{-2}\right],
 $$
 
-so narrow bands and high frequencies make the problem worse. For pulsars with wide pulses and low DM,
+so narrow bands and high frequencies make the problem worse.
+
+```{figure} _static/dm_width.png
+:width: 100%
+
+Expected problem regions in the DM–width plane for two L-band setups (simple model, **to be verified**
+with injection campaigns; `docs/source/scripts/dm_width_diagram.py`). Coloured areas: fraction of the
+burst removed by step 4 (≈ w / sweep). Hatched area: bursts that step 3 may remove *if they are bright
+enough to be detected at DM 0* (w > 0.7 × sweep, or DM < 20). Markers: the points of the completeness
+scans B–E, which sample these regions.
+``` For pulsars with wide pulses and low DM,
 step 4 can remove most of the folded signal; for searches of such sources, run steps 1–3 only
 (`--steps 1 2 3`) or compare searches with and without step 4.
 
