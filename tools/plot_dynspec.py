@@ -101,6 +101,18 @@ def prepare(path, start, window, dm, tres, nchan, ref, units="counts"):
     return t_ms, fg, spec, ts_bin, r * ts * 1e3, gdead, fb, band
 
 
+TXT = {
+    "it": dict(counts="conteggi", snr_bin="S/N per bin", freq="frequenza [MHz]", spectrum="spettro",
+               title="{lab}   (DM {dm:g}, risoluzione {tr:.3g} ms, {nch} canali, campionamento {ts:.3g} ms)",
+               cb_counts="conteggi (media del gruppo di canali)", cb_sigma="media del gruppo di canali [σ del canale]",
+               time="tempo dall'inizio [ms]   (inizio = {start:.6f} s, al canale piu' alto)"),
+    "en": dict(counts="counts", snr_bin="S/N per bin", freq="frequency [MHz]", spectrum="spectrum",
+               title="{lab}   (DM {dm:g}, resolution {tr:.3g} ms, {nch} channels, sampling {ts:.3g} ms)",
+               cb_counts="counts (mean of the channel group)", cb_sigma="mean of the channel group [channel σ]",
+               time="time from start [ms]   (start = {start:.6f} s, at the highest channel)"),
+}
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("fil", nargs="+", help="uno o piu' filterbank (mostrati uno sotto l'altro)")
@@ -123,8 +135,10 @@ def main(argv=None):
     p.add_argument("--cmap", choices=["gray", "viridis", "RdBu_r"], default="gray",
                    help="colormap: gray (scala di grigi, default), viridis, RdBu_r (blu-bianco-rosso)")
     p.add_argument("--width", type=float, default=14.0, help="larghezza della figura [pollici] (default 14)")
+    p.add_argument("--lang", choices=["it", "en"], default="it", help="lingua delle etichette (default it)")
     p.add_argument("-o", "--out", default="dynspec_cmp.png")
     a = p.parse_args(argv)
+    L = TXT[a.lang]
 
     import matplotlib
     matplotlib.use("Agg")
@@ -175,14 +189,14 @@ def main(argv=None):
         if not a.own_scale:
             pad = 0.05 * (ycommon[1] - ycommon[0])
             a_ts.set_ylim(ycommon[0] - pad, ycommon[1] + pad)
-        a_ts.set_ylabel("conteggi" if counts else "S/N per bin", fontsize=8)
-        a_ts.set_title(f"{labels[k]}   (DM {a.dm:g}, risoluzione {tr:.3g} ms, {len(fg)} canali, "
-                       f"campionamento {fb.tsamp * 1e3:.3g} ms)", fontsize=9, loc="left")
+        a_ts.set_ylabel(L["counts"] if counts else L["snr_bin"], fontsize=8)
+        a_ts.set_title(L["title"].format(lab=labels[k], dm=a.dm, tr=tr, nch=len(fg), ts=fb.tsamp * 1e3),
+                       fontsize=9, loc="left")
         c_lo, c_hi = ccommon if not a.own_scale else climits(spec[np.isfinite(spec)])
         df = abs(fg[0] - fg[1]) if len(fg) > 1 else abs(fb.foff)
         im = a_sp.imshow(spec.T, aspect="auto", origin="upper", cmap=cmap, vmin=c_lo, vmax=c_hi,
                          extent=[0, t[-1] + tr / 2, fg.min() - df / 2, fg.max() + df / 2], interpolation="nearest")
-        a_sp.set_ylabel("frequenza [MHz]", fontsize=8)
+        a_sp.set_ylabel(L["freq"], fontsize=8)
         # spettro (media su tutta la finestra) a destra, con lo stesso asse delle frequenze
         a_bd = ax_band[k]
         ok = np.isfinite(band)
@@ -193,13 +207,12 @@ def main(argv=None):
             pad = 0.05 * (bcommon[1] - bcommon[0])
             a_bd.set_xlim(bcommon[0] - pad, bcommon[1] + pad)
         a_bd.tick_params(labelleft=False, labelsize=7)
-        a_bd.set_xlabel("conteggi" if counts else "S/N", fontsize=7)
-        a_bd.set_title("spettro", fontsize=8)
+        a_bd.set_xlabel(L["counts"] if counts else "S/N", fontsize=7)
+        a_bd.set_title(L["spectrum"], fontsize=8)
         cb = fig.colorbar(im, cax=ax_cb[k])
-        cb.set_label("conteggi (media del gruppo di canali)" if counts else "media del gruppo di canali [σ del canale]",
-                     fontsize=7)
+        cb.set_label(L["cb_counts"] if counts else L["cb_sigma"], fontsize=7)
         cb.ax.tick_params(labelsize=7)
-    ax[-1].set_xlabel(f"tempo dall'inizio [ms]   (inizio = {a.start:.6f} s, al canale piu' alto)")
+    ax[-1].set_xlabel(L["time"].format(start=a.start))
     ax[-1].set_xlim(0, data[0][0][-1] + tres_eff / 2)
     fig.savefig(a.out, dpi=120, bbox_inches="tight")
     print("scritto", a.out)

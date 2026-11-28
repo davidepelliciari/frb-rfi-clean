@@ -25,6 +25,10 @@ dati SIGPROC filterbank, prima della ricerca di FRB con Heimdall + FETCH.
 | `frbclean/` | pacchetto: I/O SIGPROC a blocchi (`sigproc.py`), survey (`survey.py`), step 1 (`clean.py`), step 2 (`periodic.py`), ricerca a singolo impulso semplificata per i test (`minisearch.py`) |
 | `docs/report_no0004/` | report LaTeX sull'osservazione ag278m_mc_no0004 e script di analisi riproducibile |
 
+Documentazione (in inglese, solo con dati sintetici): sorgenti in `docs/source/`, configurazione Read the Docs in
+`.readthedocs.yaml`; per costruirla in locale `pip install -r docs/requirements.txt` e
+`sphinx-build -b html docs/source docs/_build/html`.
+
 Dipendenze: `numpy`, `scipy`, `matplotlib` per i grafici (`pytest` per i test).
 Installazione opzionale come pacchetto: `pip install -e .`
 

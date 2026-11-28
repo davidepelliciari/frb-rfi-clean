@@ -1,0 +1,79 @@
+{
+  "original": {
+    "candidates": 1,
+    "false": 1,
+    "frb_snr": []
+  },
+  "step 4": {
+    "candidates": 2,
+    "false": 0,
+    "frb_snr": [
+      26.1,
+      30.5
+    ]
+  },
+  "pipeline": {
+    "1": {
+      "tool": "rfi_clean.py",
+      "args": "",
+      "runtime_s": 5.1,
+      "log": "/tmp/claude-0/-home-user-frb-rfi-clean/06c7fb73-51de-5614-bd02-c1c74f1c6417/scratchpad/docs_work/clean/synthetic_processed.fil.pipeline/step1.log",
+      "summary": {
+        "masked_channels": {
+          "40": [
+            "kurtosis z=+129.2",
+            "outlier 0.18%"
+          ]
+        },
+        "n_changepoints": 2,
+        "frac_cells_replaced": 0.00026456692913385827,
+        "runtime_s": 4.774583578109741
+      }
+    },
+    "2": {
+      "tool": "rfi_periodic.py",
+      "args": "",
+      "runtime_s": 5.3,
+      "log": "/tmp/claude-0/-home-user-frb-rfi-clean/06c7fb73-51de-5614-bd02-c1c74f1c6417/scratchpad/docs_work/clean/synthetic_processed.fil.pipeline/step2.log",
+      "summary": {
+        "n_lines_before": 31,
+        "n_lines_after": 0,
+        "runtime_s": 4.871748208999634,
+        "families": [
+          {
+            "f0_hz": 49.99992501603233,
+            "n_lines": 31,
+            "protected": false
+          }
+        ]
+      }
+    },
+    "3": {
+      "tool": "rfi_impulses.py",
+      "args": "",
+      "runtime_s": 4.7,
+      "log": "/tmp/claude-0/-home-user-frb-rfi-clean/06c7fb73-51de-5614-bd02-c1c74f1c6417/scratchpad/docs_work/clean/synthetic_processed.fil.pipeline/step3.log",
+      "summary": {
+        "events": 20,
+        "removed": 20,
+        "protected": 0,
+        "frac_data_replaced": 0.000512,
+        "runtime_s": 4.6290857791900635
+      }
+    },
+    "4": {
+      "tool": "rfi_commonmode.py",
+      "args": "",
+      "runtime_s": 3.3,
+      "log": "/tmp/claude-0/-home-user-frb-rfi-clean/06c7fb73-51de-5614-bd02-c1c74f1c6417/scratchpad/docs_work/clean/synthetic_processed.fil.pipeline/step4.log",
+      "summary": {
+        "zerodm_excess_before_median": 7.507563879991956,
+        "zerodm_excess_after_median": 0.1462328973074008,
+        "split_excess_before_median": 1.131132816281051,
+        "split_excess_after_median": 1.0633248468003198,
+        "gain_median": 1.0117101669311523,
+        "runtime_s": 3.174955129623413
+      }
+    }
+  }
+}
