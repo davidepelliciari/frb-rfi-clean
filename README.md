@@ -81,7 +81,17 @@ Passaggi (tre letture del file):
    un burst non viene scambiato per un salto.
 2. **Livello e rumore per canale** su finestre da 0.2 s che non attraversano i salti; media e
    deviazione standard clippate; mediana mobile su 5 finestre dentro ogni segmento. Maschera
-   automatica dei canali con gli stessi criteri del survey (oppure `--mask-file`, `--mask-chans`).
+   automatica dei canali con gli stessi criteri del survey (oppure `--mask-file`, `--mask-chans`),
+   più due aggiunte:
+   - **più passaggi** (`--mask-passes`, default 3): dal secondo, il riferimento locale del rumore (mediana
+     dei canali vicini) esclude i canali già mascherati, così un blocco largo di RFI non nasconde i canali
+     ai suoi bordi. I criteri globali (kurtosis, outlier) non vengono ripetuti: escludere le code ne
+     restringerebbe la sigma robusta a ogni passaggio, mascherando a cascata;
+   - **RFI intermittente** (`--mask-pct`, default 90): oltre alla mediana nel tempo si usa la kurtosis
+     superata da almeno il 10% dei blocchi da 4 s (e da almeno 3 blocchi), così un RFI presente in una
+     minoranza dei blocchi non sfugge, mentre un singolo episodio resta alla sostituzione delle celle.
+     `--mask-pct 0 --mask-passes 1` riproduce il comportamento precedente.
+   Le statistiche per blocco (rumore, kurtosis, outlier) sono salvate nel `.npz` di diagnostica.
 3. **Pulizia**: normalizzazione, poi celle da 8 ms per canale con varianza (dalle differenze tra
    campioni consecutivi, insensibile ai segnali lisci) oltre 6 sigma robuste vengono sostituite con
    rumore; se più di metà dei canali è anomala si sostituisce l'intero intervallo. Prima di sostituire

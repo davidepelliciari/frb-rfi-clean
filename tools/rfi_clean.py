@@ -31,6 +31,10 @@ def main(argv=None):
     p.add_argument("--mask-chans", default="", help="lista di canali, es. 110,121-127,185")
     p.add_argument("--no-auto-mask", action="store_true", help="disattiva la maschera automatica")
     p.add_argument("--chan-z", type=float, default=d.chan_z, help=f"soglia della maschera automatica (default {d.chan_z})")
+    p.add_argument("--mask-passes", type=int, default=d.mask_passes,
+                   help=f"passaggi della maschera automatica (default {d.mask_passes}; 1 = comportamento precedente)")
+    p.add_argument("--mask-pct", type=float, default=d.mask_pct,
+                   help=f"percentile nel tempo della kurtosis per l'RFI intermittente (default {d.mask_pct:g}; 0 = disattivato)")
     p.add_argument("--stat-window", type=float, default=d.stat_window, help=f"finestra delle statistiche [s] (default {d.stat_window})")
     p.add_argument("--norm-span", type=int, default=d.norm_span, help=f"finestre nella mediana mobile (default {d.norm_span})")
     p.add_argument("--cell", type=float, default=d.cell, help=f"durata delle celle [s] (default {d.cell})")
@@ -47,7 +51,7 @@ def main(argv=None):
     if a.mask_file:
         chans = sorted(set(chans) | set(read_flag_file(a.mask_file)))
     cfg = CleanConfig(stat_window=a.stat_window, norm_span=a.norm_span, auto_mask=not a.no_auto_mask,
-                      chan_z=a.chan_z, mask_chans=chans, cell=a.cell, cell_sigma=a.cell_sigma,
+                      chan_z=a.chan_z, mask_passes=a.mask_passes, mask_pct=a.mask_pct, mask_chans=chans, cell=a.cell, cell_sigma=a.cell_sigma,
                       row_frac=a.row_frac, sample_clip=a.sample_clip, seed=a.seed)
     run_clean(a.fil, a.out, cfg, verbose=not a.quiet, tmax=a.tmax)
     return 0

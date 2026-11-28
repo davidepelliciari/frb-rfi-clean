@@ -124,3 +124,58 @@ def test_chan_parsing(tmp_path):
     p = tmp_path / "f.txt"
     p.write_text("# commento\n121 127\n185 185\n")
     assert read_flag_file(p) == list(range(121, 128)) + [185]
+
+
+def _write_fil(path, x, tsamp, fch1=1446.0, foff=-0.25):
+    from frbclean.sigproc import write_header
+    items = [("HEADER_START", None), ("source_name", "T"), ("telescope_id", 0), ("machine_id", 0),
+             ("data_type", 1), ("fch1", fch1), ("foff", foff), ("nchans", x.shape[1]), ("nbits", 8),
+             ("nifs", 1), ("tstart", 60000.0), ("tsamp", tsamp), ("HEADER_END", None)]
+    with open(path, "wb") as f:
+        f.write(write_header(items))
+        f.write(np.clip(np.rint(x), 0, 255).astype(np.uint8).tobytes())
+
+
+def test_mask_second_pass_block_edges(tmp_path):
+    """Un blocco largo di canali rumorosi contamina il riferimento locale dei canali ai suoi bordi: il
+    secondo passaggio, senza i canali gia' mascherati nel riferimento, li rivela."""
+    rng = np.random.default_rng(3)
+    nch, ts = 256, 64e-6
+    sig = np.full(nch, 10.0)
+    sig[100:124] = 25.0                 # blocco largo di RFI (24 canali, oltre meta' della finestra di 9)
+    sig[[98, 99, 124, 125]] = 14.0      # bordi: +40%, mascherati solo se il riferimento e' pulito
+    x = 120 + rng.standard_normal((int(8 / ts), nch)).astype(np.float32) * sig
+    sp = rng.random(x.shape[0]) < 3e-3          # il blocco e' anche impulsivo (mascherato per kurtosis)
+    x[np.ix_(sp, np.arange(100, 124))] += 5 * 25.0
+    _write_fil(tmp_path / "e.fil", x, ts)
+    one = run_clean(tmp_path / "e.fil", tmp_path / "c1.fil", CleanConfig(mask_passes=1), verbose=False, tmax=0.5)
+    m1 = set(map(int, one["masked_channels"]))
+    assert set(range(100, 124)) <= m1
+    assert not {98, 99, 124, 125} <= m1         # al primo passaggio i bordi sfuggono
+    two = run_clean(tmp_path / "e.fil", tmp_path / "c2.fil", CleanConfig(), verbose=False, tmax=0.5)
+    m2 = set(map(int, two["masked_channels"]))
+    assert {98, 99, 124, 125} <= m2
+    assert m2 <= set(range(96, 128)), sorted(m2)     # nessun altro canale
+
+
+def test_mask_intermittent_rfi(tmp_path):
+    """Un canale impulsivo per un terzo dei blocchi e' mascherato (percentile alto della kurtosis nel tempo,
+    invisibile alla mediana); un canale con un solo episodio no (lo gestisce la sostituzione delle celle)."""
+    rng = np.random.default_rng(4)
+    nch, ts, dur = 64, 128e-6, 48.0
+    n = int(dur / ts)
+    sig = np.full(nch, 12.0)
+    x = 120 + rng.standard_normal((n, nch)).astype(np.float32) * sig
+    t = np.arange(n) * ts
+    on = ((t // 4.0) % 3 == 0)                  # canale 20: impulsivo in un blocco da 4 s su tre
+    sp = (rng.random(n) < 3e-3) & on
+    x[sp, 20] += 7 * sig[20]
+    one_ep = (t >= 21.0) & (t < 23.0) & (rng.random(n) < 3e-3)     # canale 40: un solo episodio
+    x[one_ep, 40] += 7 * sig[40]
+    _write_fil(tmp_path / "i.fil", x, ts)
+    old = run_clean(tmp_path / "i.fil", tmp_path / "c0.fil", CleanConfig(mask_pct=0), verbose=False, tmax=0.5)
+    assert "20" not in old["masked_channels"]   # la mediana nel tempo non lo vede
+    new = run_clean(tmp_path / "i.fil", tmp_path / "c1.fil", CleanConfig(), verbose=False, tmax=0.5)
+    assert any("p90" in r for r in new["masked_channels"].get("20", [])), new["masked_channels"]
+    assert "40" not in new["masked_channels"]
+    assert set(new["masked_channels"]) == {"20"}, new["masked_channels"]

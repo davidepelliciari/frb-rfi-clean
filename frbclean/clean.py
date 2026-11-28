@@ -54,6 +54,8 @@ class CleanConfig:
     clip_sigma: float = 3.0       # taglio per media/std clippate
     auto_mask: bool = True        # maschera automatica dei canali
     chan_z: float = 5.0           # soglia (z robusto) per la maschera automatica
+    mask_passes: int = 3          # passaggi della maschera: dal secondo i canali gia' mascherati escono dai riferimenti
+    mask_pct: float = 90.0        # percentile nel tempo della kurtosis per l'RFI intermittente (0 = disattivato)
     mask_block: float = 4.0       # durata dei blocchi per le statistiche della maschera [s]
     mask_stride: int = 4          # un campione ogni mask_stride per le statistiche della maschera
     mask_chans: list = field(default_factory=list)   # canali da mascherare (indici del file)
@@ -289,19 +291,45 @@ def _block_moments(raw, blk):
 
 
 def build_mask(fb: Filterbank, stats: dict, cfg: CleanConfig):
+    """
+    Maschera automatica dei canali, in piu' passaggi. Al primo i riferimenti (mediana mobile dei vicini
+    per il rumore, distribuzione su tutti i canali per kurtosis e outlier) includono tutti i canali; dal
+    secondo escludono quelli gia' mascherati, cosi' un blocco largo di RFI non nasconde i canali ai suoi
+    bordi. Oltre alle statistiche mediane nel tempo si usa un percentile alto della kurtosis per blocco
+    (mask_pct), che rivela l'RFI intermittente presente in una minoranza dei blocchi.
+    """
     reasons = {}
     for c in cfg.mask_chans:
         if 0 <= c < fb.nchans:
             reasons.setdefault(int(c), []).append("utente")
     if cfg.auto_mask:
         if stats["blk_std"].size:
-            auto = flag_channels(np.median(stats["blk_std"], 0), np.median(stats["blk_kurt"], 0),
-                                 np.median(stats["blk_outfrac"], 0), cfg.chan_z)
+            noise, kurt, outf = (np.median(stats["blk_std"], 0), np.median(stats["blk_kurt"], 0),
+                                 np.median(stats["blk_outfrac"], 0))
+            kblk = stats["blk_kurt"]
         else:
-            auto = flag_channels(np.median(stats["scale"], 0), np.median(stats["kurt"], 0),
-                                 np.median(stats["outfrac"], 0), cfg.chan_z)
-        for c, r in auto.items():
-            reasons.setdefault(int(c), []).extend(r)
+            noise, kurt, outf = (np.median(stats["scale"], 0), np.median(stats["kurt"], 0),
+                                 np.median(stats["outfrac"], 0))
+            kblk = stats["kurt"]
+        khi = None
+        if cfg.mask_pct and kblk.shape[0] >= 10:
+            # valore superato da almeno k blocchi: (100 - mask_pct)% dei blocchi, e comunque almeno 3, cosi'
+            # un singolo episodio (un blocco) non basta a mascherare un canale
+            k = max(3, int(np.ceil((1 - cfg.mask_pct / 100) * kblk.shape[0])))
+            khi = np.sort(kblk, axis=0)[-k]
+        excl = np.zeros(fb.nchans, bool)
+        for c in reasons:
+            excl[c] = True
+        for ip in range(max(1, cfg.mask_passes)):
+            auto = flag_channels(noise, kurt, outf, cfg.chan_z, exclude=excl if ip else None, kurt_hi=khi,
+                                 kurt_hi_label=f"p{cfg.mask_pct:g}")
+            new = [c for c in auto if not excl[c]]
+            for c in new:
+                reasons.setdefault(int(c), []).extend(
+                    r if ip == 0 else f"{r} (passaggio {ip + 1})" for r in auto[c])
+                excl[c] = True
+            if not new and ip > 0:
+                break
     dead = np.median(stats["scale"], 0) <= 0
     for c in np.flatnonzero(dead):
         reasons.setdefault(int(c), []).append("rumore nullo")
@@ -310,7 +338,6 @@ def build_mask(fb: Filterbank, stats: dict, cfg: CleanConfig):
     return mask, dict(sorted(reasons.items()))
 
 
-# --------------------------------------------------------------------------- secondo passaggio
 def _interp_rows(arr: np.ndarray, centers: np.ndarray, samples: np.ndarray) -> np.ndarray:
     """Interpolazione lineare di arr (finestre x canali) ai campioni dati."""
     if centers.size == 1:
@@ -609,7 +636,9 @@ def run_clean(path, out, cfg: CleanConfig | None = None, verbose: bool = True, r
     np.savez_compressed(str(rpath)[:-5] + ".npz" if str(rpath).endswith(".json") else str(rpath) + ".npz",
                         loc=stats["loc"], scale=stats["scale"], centers_s=stats["centers"] * ts,
                         changepoints_s=stats["changepoints"] * ts,
-                        mask=mask, flag_time=ft)
+                        mask=mask, flag_time=ft,
+                        blk_std=stats["blk_std"].astype(np.float32), blk_kurt=stats["blk_kurt"].astype(np.float32),
+                        blk_outfrac=stats["blk_outfrac"].astype(np.float32))
     if verbose:
         print(f"Fatto in {summary['runtime_s']:.0f} s. Celle sostituite: {summary['frac_cells_replaced'] * 100:.2f}%, "
               f"intervalli interi: {summary['frac_rows_replaced'] * 100:.2f}%, saturati: {summary['frac_saturated'] * 100:.3f}%")

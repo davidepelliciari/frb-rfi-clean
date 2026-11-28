@@ -284,39 +284,62 @@ def refine_period(times: np.ndarray, f0: float, tspan: float, nbins: float = 2.0
 
 # --------------------------------------------------------------------------- canali
 def flag_channels(noise: np.ndarray, kurt: np.ndarray, outfrac: np.ndarray, zthr: float,
-                  min_rel: float = 0.1):
+                  min_rel: float = 0.1, exclude: np.ndarray | None = None, kurt_hi: np.ndarray | None = None,
+                  kurt_hi_label: str = "p90"):
     """
     Canali sospetti: rumore anomalo rispetto ai vicini (z robusto > zthr e differenza relativa
     > min_rel), kurtosis alta, molti outlier, canali morti.
     noise: deviazione standard tipica del canale (mediana nel tempo). Non si usa la MAD perche'
     con dati a pochi bit e' quantizzata e crea salti finti tra canali vicini.
+    exclude: canali gia' mascherati, esclusi dal riferimento LOCALE del rumore (mediana mobile dei vicini e
+    sua sigma robusta) e non riportati; serve per i passaggi successivi al primo, perche' un blocco di RFI largo
+    quanto meta' della finestra contamina il riferimento dei canali ai suoi bordi. I criteri globali
+    (kurtosis, outlier) usano sempre tutti i canali attivi: escludere le code restringerebbe la loro sigma
+    robusta a ogni passaggio, mascherando a cascata.
+    kurt_hi: kurtosis "alta nel tempo" (es. 90-esimo percentile sui blocchi) per l'RFI intermittente,
+    presente in una minoranza dei blocchi e quindi invisibile nella mediana.
     """
     nch = noise.size
     med_mad = noise
     reasons = {}
     dead = med_mad <= 0
-    for c in np.flatnonzero(dead):
+    ex = np.zeros(nch, bool) if exclude is None else np.asarray(exclude, bool)
+    for c in np.flatnonzero(dead & ~ex):
         reasons.setdefault(int(c), []).append("morto")
     live = ~dead
-    if live.sum() >= 8:
-        # rumore: confronto con una mediana mobile su ~nch/32 canali (IQRM-like)
+    ref = live & ~ex                       # canali di riferimento per il rumore
+    if ref.sum() >= 8 and live.sum() >= 8:
+        # rumore: confronto con una mediana mobile su ~nch/32 canali (IQRM-like), senza i canali esclusi
         w = max(3, (nch // 32) | 1)
         lg = np.log(np.where(live, med_mad, np.nan))
-        pad = np.pad(lg, w // 2, mode="edge")
-        smooth = np.array([np.nanmedian(pad[i:i + w]) for i in range(nch)])
+        lr = np.where(ref, lg, np.nan)
+        pad = np.pad(lr, w // 2, mode="constant", constant_values=np.nan)
+        smooth = np.empty(nch)
+        for i in range(nch):
+            win = pad[i:i + w]
+            smooth[i] = np.nanmedian(win) if np.isfinite(win).any() else np.nan
+        if np.isnan(smooth).any():          # finestre senza riferimenti: interpolazione dai vicini
+            ok = np.isfinite(smooth)
+            smooth = np.interp(np.arange(nch), np.flatnonzero(ok), smooth[ok]) if ok.any() else np.zeros(nch)
         d = lg - smooth
-        _, s = robust_sigma(d[live])
+        _, s = robust_sigma(d[ref])
         z = d / s if s > 0 else np.zeros(nch)
-        for c in np.flatnonzero(live & (np.abs(z) > zthr) & (np.abs(d) > np.log1p(min_rel))):
+        cand = live & ~ex
+        for c in np.flatnonzero(cand & (np.abs(z) > zthr) & (np.abs(d) > np.log1p(min_rel))):
             reasons.setdefault(int(c), []).append(f"rumore z={z[c]:+.1f}")
         mk, sk = robust_sigma(kurt[live])
         zk = (kurt - mk) / sk if sk > 0 else np.zeros(nch)
-        for c in np.flatnonzero(live & (zk > zthr)):
+        for c in np.flatnonzero(cand & (zk > zthr)):
             reasons.setdefault(int(c), []).append(f"kurtosis z={zk[c]:+.1f}")
         mo, so = robust_sigma(outfrac[live])
         zo = (outfrac - mo) / so if so > 0 else np.zeros(nch)
-        for c in np.flatnonzero(live & (zo > zthr) & (outfrac > 1e-3)):
+        for c in np.flatnonzero(cand & (zo > zthr) & (outfrac > 1e-3)):
             reasons.setdefault(int(c), []).append(f"outlier {outfrac[c] * 100:.2f}%")
+        if kurt_hi is not None:
+            mh, sh = robust_sigma(kurt_hi[live])
+            zh = (kurt_hi - mh) / sh if sh > 0 else np.zeros(nch)
+            for c in np.flatnonzero(cand & (zh > zthr)):
+                reasons.setdefault(int(c), []).append(f"kurtosis {kurt_hi_label} z={zh[c]:+.1f}")
     return dict(sorted(reasons.items()))
 
 
