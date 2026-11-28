@@ -306,7 +306,7 @@ Su rumore bianco puro lo step 4 non cambia l'S/N (rapporto 0.94--1.02).
 \SI{1}{\milli\second} era 4.47. Gli accoppiamenti stimati hanno mediana 0.75 e una dispersione ampia (dal 10° al 90°
 percentile: 0.36--1.70): un filtro a DM zero classico, con $g_c=1$, avrebbe sottratto troppo in alcuni canali e troppo
 poco in altri. L'eccesso della differenza tra metà alta e metà bassa della banda scende solo da 2.48 a 2.03: resta una
-parte correlata che un solo modo comune non descrive. Nel pilota lo step 4 porta i burst rivelati da 73 a 103 su 133 e
+parte correlata che un solo modo comune non descrive. Nel pilota lo step 4 porta i burst rivelati da 73 a 104 su 133 e
 il rapporto tra S/N misurato e atteso da circa 0.5 a 0.85--0.92 (Sez.~\ref{sec:completeness}).
 
 \paragraph{Una correzione importante.} La prima versione usava come livello del canale la \emph{mediana} del blocco.
@@ -380,25 +380,30 @@ stesso bandpass (\file{tools/make_noise_fil.py}) dà la completezza ideale e la 
 \paragraph{Pilota.} \SI{300}{\second} del file (\SIrange{500}{800}{\second}), scansioni A e D, 7 burst per punto
 (133 burst). Gli scarti tra candidati e burst sono piccoli (mediana sotto \SI{0.1}{\milli\second} in tempo, $\pm3$ in
 DM), quindi le tolleranze sono adeguate. Su rumore bianco Heimdall misura 1.08 volte l'S/N del modello dell'iniettore,
-stabile da S/N 12 a 30 e a tutti i DM. Lo step 4 del pilota è la prima versione (Sez.~\ref{sec:step4}).
+stabile da S/N 12 a 30 e a tutti i DM. Il pilota è stato eseguito due volte: la prima con la prima versione dello
+step 4 (``step 4 v1''), la seconda con la versione attuale (Sez.~\ref{sec:step4}), insieme a un \textbf{controllo su
+solo rumore}: gli stessi 133 burst iniettati nel file di solo rumore e passati per tutta la pipeline, con una ricerca
+dopo ogni step. Le ricerche su originale e step 1--3 sono le stesse nelle due esecuzioni: iniezione e pulizia usano seed
+fissi e producono file identici.
 
 \begin{table}[ht]
 \centering
 \caption{Pilota, scansione A ($w=\SI{1}{\milli\second}$, DM 250): burst rivelati su 7 e, tra parentesi, mediana del
-rapporto tra S/N di Heimdall e S/N atteso.}
+rapporto tra S/N di Heimdall e S/N atteso. ``Solo rumore'': ricerca sul file iniettato, senza pulizia; dopo gli step 1--4
+i valori sul solo rumore sono gli stessi entro un burst.}
 \label{tab:pilotA}
 \small
-\begin{tabular}{lccccc}
+\begin{tabular}{lcccccc}
 \toprule
-S/N iniettato & solo rumore & originale & step 1 & step 3 & step 4 \\
+S/N iniettato & solo rumore & originale & step 1 & step 3 & step 4 v1 & step 4 \\
 \midrule
-8  & 7/7 (1.22) & 0/7 & 0/7 & 0/7 (0.94) & 3/7 (0.98) \\
-9  & 7/7 (1.18) & 0/7 & 0/7 & 0/7 (0.73) & 3/7 (0.89) \\
-10 & 7/7 (1.15) & 1/7 & 1/7 & 1/7 (0.77) & 6/7 (0.95) \\
-12 & 7/7 (1.06) & 0/7 & 2/7 & 2/7 (0.56) & 7/7 (0.91) \\
-15 & 7/7 (1.09) & 0/7 & 2/7 & 3/7 (0.69) & 7/7 (0.85) \\
-20 & 7/7 (1.10) & 3/7 & 6/7 & 5/7 (0.47) & 7/7 (0.86) \\
-30 & 7/7 (1.04) & 6/7 & 7/7 & 6/7 (0.62) & 7/7 (0.91) \\
+8  & 7/7 (1.22) & 0/7 & 0/7 & 0/7 (0.94) & 3/7 (0.98) & 2/7 \\
+9  & 7/7 (1.18) & 0/7 & 0/7 & 0/7 (0.73) & 3/7 (0.89) & 4/7 \\
+10 & 7/7 (1.15) & 1/7 & 1/7 & 1/7 (0.77) & 6/7 (0.95) & 7/7 \\
+12 & 7/7 (1.06) & 0/7 & 2/7 & 2/7 (0.56) & 7/7 (0.91) & 7/7 \\
+15 & 7/7 (1.09) & 0/7 & 2/7 & 3/7 (0.69) & 7/7 (0.85) & 7/7 \\
+20 & 7/7 (1.10) & 3/7 & 6/7 & 5/7 (0.47) & 7/7 (0.86) & 7/7 \\
+30 & 7/7 (1.04) & 6/7 & 7/7 & 6/7 (0.62) & 7/7 (0.91) & 7/7 \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -418,19 +423,26 @@ originale & 253 & 28 & 119 & 106 & 0.32--0.43 \\
 step 1 & 264 & 67 & 91 & 106 & 0.42--0.60 \\
 step 2 & 236 & 69 & 76 & 91 & 0.43--0.63 \\
 step 3 & 162 & 73 & 38 & 51 & 0.43--0.62 \\
-step 4 (prima versione) & 263 & 103 & 78 & 82 & 0.76--0.92 \\
+step 4 v1 & 263 & 103 & 78 & 82 & 0.76--0.92 \\
+step 4 & 288 & 104 & 90 & 94 & 0.77--0.92 \\
+\midrule
+solo rumore, step 1--3 & 169 & 119 & 17 & 33 & 1.05--1.11 \\
+solo rumore, step 4 & 165 & 118 & 20 & 27 & 1.05--1.11 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\begin{figure}[ht]
+\begin{figure}[p]
 \centering
-\includegraphics[width=\textwidth]{fig/pipeline/pilot_scan_A.png}\\
-\includegraphics[width=\textwidth]{fig/pipeline/pilot_scan_D.png}
-\caption{Pilota della campagna di completezza. In alto la scansione A (S/N variabile, $w=\SI{1}{\milli\second}$,
-DM 250), in basso la scansione D (DM variabile, S/N 20). A sinistra la completezza (S/N\,$>$\,8, DM\,$>$\,28) con
-intervalli di Wilson al 68\%, a destra il rapporto tra S/N di Heimdall e S/N atteso, per il file di solo rumore e dopo
-ogni step.}
+\includegraphics[width=\textwidth]{fig/pipeline/pilot2_scan_A.png}\\[2mm]
+\includegraphics[width=\textwidth]{fig/pipeline/pilot2_scan_D.png}\\[2mm]
+\includegraphics[width=0.8\textwidth]{fig/pipeline/pilot2_false.png}
+\caption{Pilota della campagna di completezza (\SI{300}{\second} di Medicina, 133 burst), con lo step 4 attuale. In alto
+la scansione A (S/N variabile, $w=\SI{1}{\milli\second}$, DM 250), al centro la scansione D (DM variabile, S/N 20): a
+sinistra la completezza (S/N\,$>$\,8, DM\,$>$\,28) con intervalli di Wilson al 68\%, a destra il rapporto tra S/N di
+Heimdall e S/N atteso, per il file di solo rumore (prima della pulizia e dopo lo step 4) e per i dati reali dopo ogni
+step. Punti leggermente sfalsati in orizzontale per leggibilità. In basso: falsi candidati lontani per larghezza del
+boxcar (campioni da \SI{16}{\micro\second}).}
 \label{fig:pilot}
 \end{figure}
 
@@ -439,15 +451,29 @@ ogni step.}
   \item Sul rumore bianco tutti i burst da S/N 8 in su sono rivelati. Sui dati reali, fino allo step 3, la soglia
     effettiva cade attorno a S/N iniettato 20: un burst a S/N 10 viene visto a circa 5--6. Con lo step 4 scende a circa 10.
   \item Il passo dall'originale allo step 1 vale un fattore 2.4 nei burst rivelati (da 28 a 67); lo step 4 un altro 40\%
-    (da 73 a 103). Gli step 2 e 3 cambiano poco la completezza ma dimezzano i falsi lontani (da 106 a 51).
+    (da 73 a 104). Gli step 2 e 3 cambiano poco la completezza ma dimezzano i falsi lontani (da 106 a 51).
   \item Anche sul rumore bianco restano 21 falsi lontani in \SI{300}{\second}, tutti con boxcar di $2^{12}$--$2^{13}$
     campioni (\SIrange{65}{131}{\milli\second}): è un limite di Heimdall con \texttt{-{}-boxcar\_max 8192}, indipendente
     dalla pulizia.
-  \item Lo step 4 (prima versione) aumenta i falsi lontani da 51 a 82, quasi tutti con boxcar di $2^{10}$--$2^{13}$
-    campioni. 11 attraversano un confine di blocco da \SI{4}{\second}, contro circa 3 attesi per caso: una parte è dovuta
-    agli scalini corretti nella versione attuale. \ipotesi{La parte restante è attribuita alla correlazione residua tra
-    le due metà della banda, rossa, che Heimdall vede come eccessi a boxcar molto larghi; va verificato ripetendo il pilota
-    con la versione attuale.}
+  \item \textbf{Controllo su solo rumore.} La pipeline non costa nulla quando non c'è RFI: dopo ogni step si rivelano
+    118--119 burst (117 senza pulizia) con lo stesso rapporto di S/N (1.09). Lo step 1 non maschera canali e non trova
+    salti di guadagno, gli step 2 e 3 non trovano nulla (i file sono identici a quello dello step 1), lo step 4 lascia
+    l'eccesso a DM 0 a circa 1.1. I falsi lontani passano da 20 a 33 dopo lo step 1 e a 27 dopo lo step 4, tutti a
+    boxcar di $2^{12}$--$2^{13}$ campioni: la differenza è al limite della statistica (circa 2$\sigma$) ed è da verificare
+    nella campagna completa.
+  \item \textbf{Step 4 attuale sui dati reali.} 104 burst rivelati (103 con la prima versione), rapporto di S/N 0.87 in
+    mediana, scansione D uguale al solo rumore (62/63). Nella scansione A tutti i burst da S/N 10 in su sono rivelati;
+    a S/N 8--9 6 su 14, contro 14 su 14 sul solo rumore: coerente con una soglia effettiva circa il 15\% più alta.
+    FETCH\,$\geq$\,0.7 accetta tutti i 104 burst rivelati, anche sotto S/N 12.
+  \item \textbf{I falsi larghi non venivano dagli scalini.} Con lo step 4 attuale i falsi lontani sono 94 (91 con il
+    criterio in tempo della Fig.~\ref{fig:pilot}), non meno degli 82 della prima versione. La loro composizione cambia
+    rispetto allo step 3 (Fig.~\ref{fig:pilot}, in basso): lo step 4 elimina quasi tutti i falsi stretti (fino a
+    \SI{2}{\milli\second}: da 23 a 0) e ne introduce di molto larghi (\SIrange{65}{131}{\milli\second}: da 3 a 62, su
+    circa 20--26 attesi dal solo rumore), più della metà a DM\,$<$\,100. L'ipotesi degli scalini è smentita.
+    \ipotesi{Sono variazioni lente che lo step 4 non toglie del tutto: il modo comune è rosso, e la differenza tra le due
+    metà della banda (eccesso 2.0 anche dopo lo step 4) non è descritta da un solo modo comune.} FETCH li scarta tutti:
+    costano tempo di calcolo e di verifica, non rivelazioni. Rimedi da valutare: sottrarre 2--3 componenti comuni, un
+    boxcar massimo più piccolo in Heimdall, o trattarli come una classe nota.
 \end{itemize}
 
 % -------------------------------------------------------------------------------------
@@ -500,7 +526,7 @@ finestra. Grigio: canali mascherati. Ogni pannello ha la propria scala di colori
 \paragraph{Cosa è stato ottenuto.} Sul file intero la pipeline (step 1--3) riduce i candidati da 2399 a 338, elimina gli
 episodi e l'RFI impulsivo a DM 0 forte (eventi a DM 0 con S/N\,$\geq$\,30 da 1105 a 8), riporta l'associazione con i radar
 al livello del caso per il radar A e a circa il doppio per il radar B, e azzera i falsi FETCH. Il pilota mostra che la
-pulizia aumenta anche la \emph{sensibilità}: i burst rivelati passano da 28 a 73 su 133 con gli step 1--3 e a 103 con lo
+pulizia aumenta anche la \emph{sensibilità}: i burst rivelati passano da 28 a 73 su 133 con gli step 1--3 e a 104 con lo
 step 4. I candidati che restano dopo lo step 3 sono una popolazione diversa: per il 42\% larghi $\geq\SI{4}{\milli\second}$,
 con DM mediano 167, e solo per il 37\% associati a un evento a DM 0 nel proprio sweep (per caso il 6\%). Sono emissioni a
 banda stretta più lunghe di \SI{32}{\milli\second} e variazioni lente, che lo step 3 non è progettato per trattare.
@@ -515,7 +541,9 @@ valori di default, la pipeline completa (step 1--4) porta gli impulsi giganti ri
     stretta e frequenza bassa, come quelli della Croce del Nord.
   \item Il numero di sottobande (16) è fisso: su bande strette andrebbe legato alla larghezza di banda o al numero di canali.
   \item Lo step 3 protegge 1221 eventi deboli (S/N mediano 7.5 a DM 0); il veto non è ancora tarato su dati reali.
-  \item Il pilota ha 7 burst per punto e un solo file; lo step 4 vi è nella prima versione.
+  \item Il pilota ha 7 burst per punto, due scansioni e un solo file. Su solo rumore la pipeline non perde burst né S/N.
+  \item Lo step 4 sostituisce i falsi candidati stretti con falsi molto larghi (\SIrange{65}{131}{\milli\second}, a bassa
+    DM): 91 falsi lontani in \SI{300}{\second} contro 50 dopo lo step 3 e 20--26 su solo rumore. FETCH li scarta tutti.
   \item Il test su B0329+54 (Sez.~\ref{sec:b0329}) conferma su dati reali il limite larghezza/sweep: per una pulsar
     con impulsi più larghi del proprio sweep lo step 3 conserva il 92\% del segnale e lo step 4 solo il 7\%. Con lo step 4
     attivo, i burst larghi qualche millisecondo a DM sotto circa 50--100 vengono persi.
@@ -525,13 +553,11 @@ valori di default, la pipeline completa (step 1--4) porta gli impulsi giganti ri
 
 \paragraph{Prossimi passi.}
 \begin{enumerate}
-  \item Ripetere il pilota con la versione attuale dello step 4 e verificare che i falsi candidati larghi tornino al
-    livello dello step 3.
   \item Ricerca sul file intero dopo lo step 4 (confronto con i 338 candidati dello step 3).
   \item Campagna di completezza completa: 4 realizzazioni del file intero, scansioni A--E, circa 2000 burst, con la
     calibrazione dell'S/N ricavata dal file di solo rumore.
-  \item Se i falsi larghi restano: guadagni dello step 4 interpolati tra i blocchi e sottrazione di più componenti correlate
-    (2--3), misurandone il costo per gli FRB.
+  \item Falsi larghi dopo lo step 4 (pilota, Sez.~\ref{sec:completeness}): sottrazione di più componenti correlate
+    (2--3), oppure un boxcar massimo più piccolo in Heimdall, misurandone il costo per gli FRB.
   \item Valutare un trattamento delle emissioni a banda stretta più lunghe di \SI{32}{\milli\second}.
   \item Sostituzione dei default legati alla geometria con valori derivati
     dall'header.
