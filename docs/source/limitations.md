@@ -27,7 +27,9 @@ with injection campaigns; `docs/source/scripts/dm_width_diagram.py`). Coloured a
 burst removed by step 4 (≈ w / sweep). Hatched area: bursts that step 3 may remove *if they are bright
 enough to be detected at DM 0* (w > 0.7 × sweep, or DM < 20). Markers: the points of the completeness
 scans B–E, which sample these regions.
-``` For pulsars with wide pulses and low DM,
+```
+
+For pulsars with wide pulses and low DM,
 step 4 can remove most of the folded signal; for searches of such sources, run steps 1–3 only
 (`--steps 1 2 3`) or compare searches with and without step 4.
 
