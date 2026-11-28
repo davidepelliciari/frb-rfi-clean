@@ -5,7 +5,8 @@ mescolate a caso in piu' realizzazioni (file iniettati) con ToA casuali.
 
 Scansioni (default; ogni punto ripetuto --per-point volte in totale):
   A  S/N         w = 1 ms, DM = 250, S/N = 5 6 7 8 9 10 12 15 20 30
-  B  larghezza   FLUSSO fisso (S/N_1ms = 20), DM = 250, w = 0.1 0.25 0.5 1 2 4 8 16 32 ms
+  B  larghezza   FLUSSO fisso, DM = 250, w = 0.1 0.25 0.5 1 2 4 8 16 32 ms; il flusso e' scelto in modo che
+                 il burst piu' largo abbia S/N = --fluence-snr-min (default 7; circa 39 a 1 ms)
   C  larghezza   S/N fisso = 20, DM = 250, stesse larghezze
   D  DM          w = 1 ms, S/N = 20, DM = 30 50 75 100 150 250 400 550 700
   E  DM x w      S/N = 20, DM = 30 50 100, w = 2 4 8 16 ms
@@ -81,7 +82,18 @@ class FluenceModel:
         return snr_1ms * r
 
 
-def build_points(scans, model: FluenceModel | None, calib):
+def fluence_snr_1ms(model: FluenceModel, snr_min: float, calib=None) -> float:
+    """S/N_1ms della scansione B tale che la larghezza piu' grande abbia S/N atteso = snr_min."""
+    sc = DEFAULT_SCANS["B"]
+    dm, wmax = sc["fixed"]["dm"], max(sc["values"]) * MS
+    r = model.snr_unit(wmax, dm) / model.snr_unit(1 * MS, dm)
+    if calib:
+        off = calib[1]
+        return (snr_min - off) / r + off
+    return snr_min / r
+
+
+def build_points(scans, model: FluenceModel | None, calib, snr_1ms_b: float | None = None):
     pts = []
     for name in scans:
         sc = DEFAULT_SCANS[name]
@@ -92,8 +104,9 @@ def build_points(scans, model: FluenceModel | None, calib):
             elif sc["kind"] == "width":
                 p = dict(snr=fx["snr"], width=v * MS, dm=fx["dm"], snr_1ms=np.nan, point=f"w={v:g}ms")
             elif sc["kind"] == "width_fluence":
-                s = model.snr_at_width(fx["snr_1ms"], v * MS, fx["dm"], calib)
-                p = dict(snr=float(s), width=v * MS, dm=fx["dm"], snr_1ms=fx["snr_1ms"], point=f"w={v:g}ms")
+                s1 = fx["snr_1ms"] if snr_1ms_b is None else snr_1ms_b
+                s = model.snr_at_width(s1, v * MS, fx["dm"], calib)
+                p = dict(snr=float(s), width=v * MS, dm=fx["dm"], snr_1ms=float(s1), point=f"w={v:g}ms")
             elif sc["kind"] == "dm":
                 p = dict(snr=fx["snr"], width=fx["width"], dm=float(v), snr_1ms=np.nan, point=f"dm={v:g}")
             else:
@@ -118,6 +131,10 @@ def main(argv=None) -> int:
     p.add_argument("--duration", type=float, default=None, help="sovrascrive la durata dell'header [s]")
     p.add_argument("--snr-calib", default=None, metavar="PENDENZA,OFFSET",
                    help="come in inject_frb.py: gli S/N sono S/N di Heimdall")
+    p.add_argument("--fluence-snr-min", type=float, default=7.0,
+                   help="scansione B: S/N atteso del burst piu' largo (32 ms); il flusso (S/N_1ms) ne segue (default 7)")
+    p.add_argument("--fluence-snr-1ms", type=float, default=None,
+                   help="scansione B: S/N_1ms imposto direttamente (sostituisce --fluence-snr-min)")
     p.add_argument("--no-smear", action="store_true", help="modello senza smearing intra-canale")
     p.add_argument("--seed", type=int, default=None)
     a = p.parse_args(argv)
@@ -127,7 +144,10 @@ def main(argv=None) -> int:
     seed = a.seed if a.seed is not None else int(np.random.SeedSequence().entropy % 2**32)
     rng = np.random.default_rng(seed)
     model = FluenceModel(fil, smear=not a.no_smear) if "B" in a.scans else None
-    pts = build_points(a.scans, model, calib)
+    snr_1ms_b = None
+    if model is not None:
+        snr_1ms_b = a.fluence_snr_1ms if a.fluence_snr_1ms is not None else fluence_snr_1ms(model, a.fluence_snr_min, calib)
+    pts = build_points(a.scans, model, calib, snr_1ms_b)
 
     duration = a.duration or fil.duration
     f_lo, f_hi = band_edges(fil.h)
@@ -167,12 +187,13 @@ def main(argv=None) -> int:
     meta = dict(fil=str(a.fil), seed=seed, scans={k: DEFAULT_SCANS[k] for k in a.scans}, per_point=a.per_point,
                 n_points=len(pts), n_bursts=ntot, realizations=nreal, capacity_per_file=cap,
                 min_gap_s=a.min_gap, toa_range_s=[t_min, t_max], snr_calib=calib, smear=not a.no_smear,
+                scan_B_snr_1ms=snr_1ms_b,
                 duration_s=duration)
     (a.outdir / "campaign.json").write_text(json.dumps(meta, indent=2, default=str))
     print(f"{len(pts)} punti x {a.per_point} = {ntot} burst in {nreal} realizzazioni "
           f"(capienza {cap} per file con min-gap {a.min_gap} s); seed {seed}")
     if "B" in a.scans:
-        print("Scansione B (flusso fisso, S/N_1ms = 20): S/N atteso per larghezza:")
+        print(f"Scansione B (flusso fisso, S/N_1ms = {snr_1ms_b:.2f}): S/N atteso per larghezza:")
         for pt in pts:
             if pt["scan"] == "B":
                 print(f"   w = {pt['width'] * 1e3:6.3g} ms -> S/N {pt['snr']:.2f}")

@@ -61,7 +61,13 @@ def test_plan_and_recover(tmp_path):
     b = {float(r["width_s"]): float(r["snr_expected"]) for r in rows if r["scan"] == "B"}
     ws = sorted(b)
     assert all(b[ws[i]] > b[ws[i + 1]] for i in range(len(ws) - 1))
-    assert abs(b[0.001] - 20) < 1e-6 and abs(b[0.016] / b[0.004] - 0.5) < 0.05
+    # default: il burst piu' largo (32 ms) ha S/N 7; il flusso (S/N a 1 ms) ne segue
+    assert abs(b[0.032] - 7.0) < 1e-6 and b[0.001] > 20 and abs(b[0.016] / b[0.004] - 0.5) < 0.05
+    # S/N_1ms imposto direttamente
+    assert cp.main(["--fil", str(tmp_path / "f.fil"), "--outdir", str(tmp_path / "c2"), "--scans", "B",
+                    "--per-point", "1", "--seed", "3", "--fluence-snr-1ms", "20"]) == 0
+    b2 = {float(r["width_s"]): float(r["snr_expected"]) for r in csv.DictReader(open(tmp_path / "c2" / "plan.csv"))}
+    assert abs(b2[0.001] - 20) < 1e-6
 
     rng = np.random.default_rng(0)
     det1 = [float(r["snr_expected"]) >= 8 for r in rows]

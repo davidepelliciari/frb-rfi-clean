@@ -249,19 +249,20 @@ rumore bianco l'S/N resta invariato. Tempo: circa 1 s per secondo di dati a 256 
 ```bash
 # 1. piano: 49 punti x 40 burst, distribuiti in 4 realizzazioni del file intero (min 2 s tra burst)
 python3 injection/completeness_plan.py --fil ORIGINALE.fil --outdir camp --seed 1
-# 2. per ogni realizzazione (sul cluster): iniezione, ricerche di confronto (PRESTO, IQRM),
-#    step 1-4, ricerca dopo ogni step
-STEPS="orig presto iqrm step1 step2 step3 step4" \
+# 2. per ogni realizzazione (sul cluster): iniezione, ricerca di confronto con IQRM,
+#    step 1-4, ricerca dopo ogni step (aggiungere "presto" per il ramo rfifind di FRB_HF_Finder)
+STEPS="orig iqrm step1 step2 step3 step4" \
     bash injection/run_realization.sh ORIGINALE.fil camp/real_01.params /data/.../camp_r01 1
 # 3. associazione e resoconto
 python3 injection/recover.py match --plan camp/plan.csv --realization 1 --step orig R/orig \
-    --step presto R/presto --step iqrm R/iqrm --step step1 R/step1 --step step2 R/step2 \
+    --step iqrm R/iqrm --step step1 R/step1 --step step2 R/step2 \
     --step step3 R/step3 --step step4 R/step4 --out camp/matched_r01.csv
 python3 injection/recover.py report --matched 'camp/matched_r*.csv' --out camp/report
 ```
 
-Scansioni: **A** S/N (w = 1 ms, DM 250); **B** larghezza a flusso fisso (S/N che il burst avrebbe a
-1 ms = 20, DM 250: l'S/N scende con la larghezza come per un burst reale); **C** larghezza a S/N fisso
+Scansioni: **A** S/N (w = 1 ms, DM 250); **B** larghezza a flusso fisso (DM 250; il flusso e' scelto in modo
+che il burst piu' largo, 32 ms, abbia S/N 7, `--fluence-snr-min`; l'S/N scende con la larghezza come per un
+burst reale); **C** larghezza a S/N fisso
 (20, DM 250: ogni perdita e' un danno della pipeline); **D** DM (w = 1 ms, S/N 20); **E** DM 30, 50, 100
 x larghezza 2-16 ms (S/N 20), la zona a rischio dello step 3. Per ogni step: completezza (S/N > 8,
 DM > 28, come in produzione) con intervallo di Wilson, S/N di Heimdall / S/N atteso (anche sotto

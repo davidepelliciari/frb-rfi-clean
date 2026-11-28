@@ -38,14 +38,16 @@ Five scans, mixed at random in time with at least 2 s between bursts, distribute
 | Scan | Varies | Fixed | Values |
 |---|---|---|---|
 | A | S/N | w = 1 ms, DM 250 | 5, 6, 7, 8, 9, 10, 12, 15, 20, 30 |
-| B | width at fixed **fluence** | S/N$_{1\,\rm ms}$ = 20, DM 250 | 0.1, 0.25, 0.5, 1, 2, 4, 8, 16, 32 ms |
+| B | width at fixed **fluence** | fluence such that the 32 ms burst has S/N 7, DM 250 | 0.1, 0.25, 0.5, 1, 2, 4, 8, 16, 32 ms |
 | C | width at fixed S/N | S/N 20, DM 250 | as B |
 | D | DM | w = 1 ms, S/N 20 | 30, 50, 75, 100, 150, 250, 400, 550, 700 |
 | E | DM × width | S/N 20 | DM 30, 50, 100 × 2, 4, 8, 16 ms |
 
 In scan B the fluence is expressed as S/N$_{1\,\rm ms}$, the S/N the burst would have if it were 1 ms
 wide at the same DM: the amplitude per channel is fixed and the expected S/N follows the width, as for
-a real burst. Scan C, at fixed S/N, separates losses due to the cleaning from those due to the burst
+a real burst. By default the fluence is chosen so that the widest burst (32 ms) has S/N 7
+(`--fluence-snr-min`), i.e. S/N$_{1\,\rm ms}$ ≈ 40 for millisecond sampling; `--fluence-snr-1ms`
+sets S/N$_{1\,\rm ms}$ directly. Scan C, at fixed S/N, separates losses due to the cleaning from those due to the burst
 being faint. With 40 bursts per point (`--per-point`) the full plan has 1960 bursts.
 
 Products: `plan.csv` (one burst per row), `real_XX.params` (one per realisation), `campaign.json`.
@@ -53,7 +55,7 @@ Products: `plan.csv` (one burst per row), `real_XX.params` (one per realisation)
 ## Running a realisation: `run_realization.sh`
 
 ```bash
-STEPS="orig presto iqrm step1 step2 step3 step4" \
+STEPS="orig iqrm step1 step2 step3 step4" \
     bash injection/run_realization.sh obs.fil camp/real_01.params /work/camp_r01 1
 ```
 
