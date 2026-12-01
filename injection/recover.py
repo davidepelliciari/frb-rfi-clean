@@ -18,7 +18,10 @@ Due comandi:
 
 Associazione: il ToA iniettato e i tempi di Heimdall sono riferiti al canale piu' alto della banda.
 Un candidato e' associato a un burst se |t_cand - ToA| <= dt_tol + 2 x larghezza e
-|DM_cand - DM| <= max(dm_frac x DM, dm_abs). Tra piu' candidati vale quello a S/N maggiore.
+|DM_cand - DM| <= max(dm_frac x DM, dm_abs, dm_wfac x larghezza / s), con s lo sweep attraverso la
+banda per unita' di DM: per un burst largo quanto una frazione importante del proprio sweep la DM e'
+poco vincolata (l'S/N cambia poco con la DM), e Heimdall lo trova al tempo giusto ma a DM spostata.
+Tra piu' candidati vale quello a S/N maggiore.
   rivelato     = associato a un candidato selezionato dalla pipeline (*_all_candidates.csv,
                  cioe' S/N > 8 e DM > 28 in produzione)
   snr_raw      = S/N del miglior candidato associato in *_all.cand (anche sotto soglia)
@@ -115,12 +118,13 @@ def read_plan(path, realization):
 
 
 # --------------------------------------------------------------------------- associazione
-def match_one(toa, dm, width, cands, dt_tol, dm_frac, dm_abs):
-    """Indice del candidato a S/N maggiore compatibile con il burst, o -1."""
+def match_one(toa, dm, width, cands, dt_tol, dm_frac, dm_abs, dm_wtol=0.0):
+    """Indice del candidato a S/N maggiore compatibile con il burst, o -1.
+    dm_wtol: tolleranza in DM dovuta alla larghezza (dm_wfac x larghezza / sweep per unita' di DM)."""
     if len(cands) == 0:
         return -1
     ok = (np.abs(cands[:, 0] - toa) <= dt_tol + 2 * width) & \
-         (np.abs(cands[:, 1] - dm) <= max(dm_frac * dm, dm_abs))
+         (np.abs(cands[:, 1] - dm) <= max(dm_frac * dm, dm_abs, dm_wtol))
     j = np.flatnonzero(ok)
     return int(j[np.argmax(cands[j, 2])]) if j.size else -1
 
@@ -155,6 +159,7 @@ def cmd_match(a):
         e = np.genfromtxt(path, delimiter=",", names=True, dtype=None, encoding=None)
         imp[lab] = np.column_stack([np.atleast_1d(e["t_s"]), np.atleast_1d(e["width_s"])])
     out_rows, false_rows = [], []
+    s_dm = KDM * (a.f_lo ** -2 - a.f_hi ** -2)       # sweep per unita' di DM [s]
     for lab, d in a.step:
         sel_p, fetch_p, raw_p, best_p = find_files(Path(d))
         if sel_p is None:
@@ -164,8 +169,9 @@ def cmd_match(a):
         used = np.zeros(len(sel), bool)
         dts, ddms = [], []
         for i, r in enumerate(plan):
-            j = match_one(toa[i], dm[i], wid[i], sel, a.dt_tol, a.dm_frac, a.dm_abs)
-            k = match_one(toa[i], dm[i], wid[i], raw, a.dt_tol, a.dm_frac, a.dm_abs)
+            wt = a.dm_wfac * wid[i] / s_dm
+            j = match_one(toa[i], dm[i], wid[i], sel, a.dt_tol, a.dm_frac, a.dm_abs, wt)
+            k = match_one(toa[i], dm[i], wid[i], raw, a.dt_tol, a.dm_frac, a.dm_abs, wt)
             if j >= 0:
                 used[j] = True
                 dts.append(sel[j, 0] - toa[i])
@@ -390,8 +396,11 @@ def main(argv=None) -> int:
     m.add_argument("--dt-tol", type=float, default=0.02, help="tolleranza in tempo [s] oltre 2 x larghezza (default 0.02)")
     m.add_argument("--dm-frac", type=float, default=0.2, help="tolleranza relativa in DM (default 0.2)")
     m.add_argument("--dm-abs", type=float, default=10.0, help="tolleranza minima in DM (default 10)")
-    m.add_argument("--f-lo", type=float, default=1382.25, help="bordo inferiore della banda [MHz] (diagnostica)")
-    m.add_argument("--f-hi", type=float, default=1446.25, help="bordo superiore della banda [MHz] (diagnostica)")
+    m.add_argument("--dm-wfac", type=float, default=2.0,
+                   help="tolleranza in DM dovuta alla larghezza: dm_wfac x larghezza / (sweep per unita' di DM) "
+                        "(default 2; 0 = solo le altre tolleranze)")
+    m.add_argument("--f-lo", type=float, default=1382.25, help="bordo inferiore della banda [MHz] (tolleranza in DM e diagnostica)")
+    m.add_argument("--f-hi", type=float, default=1446.25, help="bordo superiore della banda [MHz] (tolleranza in DM e diagnostica)")
     m.add_argument("--out", required=True, type=Path)
     r = sp.add_parser("report", help="completezza e falsi candidati da uno o piu' file matched")
     r.add_argument("--matched", nargs="+", required=True, help="file o pattern (es. 'camp/matched_r*.csv')")
