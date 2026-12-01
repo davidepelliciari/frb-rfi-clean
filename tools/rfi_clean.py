@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from frbclean.clean import CleanConfig, parse_chan_list, read_flag_file, run_clean  # noqa: E402
+from rfine.clean import CleanConfig, parse_chan_list, read_flag_file, run_clean  # noqa: E402
 
 
 def main(argv=None):

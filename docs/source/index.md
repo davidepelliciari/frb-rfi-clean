@@ -1,8 +1,9 @@
-# frb-rfi-clean
+# RFINE
 
-**Automatic RFI excision for single-pulse (FRB) searches in SIGPROC filterbank data.**
+**RFI Filtering for Impulsive and Non-stationary Emission** — automatic RFI excision for single-pulse (FRB)
+searches in SIGPROC filterbank data.
 
-`frb-rfi-clean` cleans a filterbank *before* a single-pulse search (e.g. Heimdall + FETCH) and writes a
+RFINE cleans a filterbank *before* a single-pulse search (e.g. Heimdall + FETCH) and writes a
 new filterbank with the same header and bit depth, so it can be dropped into an existing search
 pipeline without other changes. It targets the interference that dominates millisecond-transient
 searches: gain steps, periodic interference, impulsive zero-DM bursts (radars and similar) and noise

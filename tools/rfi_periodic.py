@@ -22,7 +22,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from frbclean.periodic import PeriodicConfig, run_periodic  # noqa: E402
+from rfine.periodic import PeriodicConfig, run_periodic  # noqa: E402
 
 
 def main(argv=None):

@@ -2,6 +2,8 @@
 
 ## 0.1 (development)
 
+- Renamed to **RFINE** (RFI Filtering for Impulsive and Non-stationary Emission): repository `rfine`, Python
+  package `rfine` (the old `frbclean` package is kept as a deprecated alias).
 - Step 1: optional multi-pass channel mask (`--mask-passes`) and intermittent-RFI criterion
   (`--mask-pct`), both off by default; block statistics saved in the diagnostic `.npz`.
 - Completeness campaigns: comparison searches with `rfifind` and IQRM (`STEPS=... presto iqrm ...`).

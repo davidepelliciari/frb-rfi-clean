@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from frbclean.survey import SurveyConfig, run_survey  # noqa: E402
+from rfine.survey import SurveyConfig, run_survey  # noqa: E402
 
 
 def main(argv=None):

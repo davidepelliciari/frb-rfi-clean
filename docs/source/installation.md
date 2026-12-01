@@ -13,8 +13,8 @@ be copied to any machine on its own.
 ## Getting the code
 
 ```bash
-git clone https://github.com/davidepelliciari/frb-rfi-clean.git
-cd frb-rfi-clean
+git clone https://github.com/davidepelliciari/rfine.git
+cd rfine
 ```
 
 The command-line tools in `tools/` and `injection/` can be run directly from the clone; they add the
@@ -24,7 +24,7 @@ repository to the Python path themselves:
 python3 tools/rfi_pipeline.py --help
 ```
 
-Optionally, install the `frbclean` package (the library used by the tools):
+Optionally, install the `rfine` package (the library used by the tools):
 
 ```bash
 pip install -e .            # library only

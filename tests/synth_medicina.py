@@ -1,7 +1,7 @@
 """Filterbank sintetico con le patologie trovate in ag278m_mc_no0004 (versione ridotta per i test)."""
 import numpy as np
 
-from frbclean.sigproc import write_header
+from rfine.sigproc import write_header
 
 TS = 128e-6
 NCH = 64

@@ -1,10 +1,10 @@
-# Sphinx configuration for the frb-rfi-clean documentation.
+# Sphinx configuration for the rfine documentation.
 import os
 import sys
 
 sys.path.insert(0, os.path.abspath("../.."))
 
-project = "frb-rfi-clean"
+project = "rfine"
 author = "Davide Pelliciari"
 copyright = "2026, Davide Pelliciari"
 release = "0.1"
@@ -23,7 +23,7 @@ exclude_patterns = ["_build", "scripts"]
 
 html_theme = "sphinx_rtd_theme"
 html_static_path = ["_static"]
-html_title = "frb-rfi-clean"
+html_title = "RFINE"
 html_theme_options = {"navigation_depth": 3, "collapse_navigation": False}
 
 autodoc_member_order = "bysource"

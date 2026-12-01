@@ -30,7 +30,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from frbclean.sigproc import Filterbank  # noqa: E402
+from rfine.sigproc import Filterbank  # noqa: E402
 
 KDM = 4.148808e3
 MAD2SIG = 1.4826

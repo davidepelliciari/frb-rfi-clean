@@ -1,7 +1,7 @@
 """Filterbank sintetico (come output dello step 1: media 128, sigma 8) con impulsi RFI a DM 0 e FRB."""
 import numpy as np
 
-from frbclean.sigproc import write_header
+from rfine.sigproc import write_header
 
 KDM = 4.148808e3
 

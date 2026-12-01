@@ -67,7 +67,7 @@ they are no longer needed (at most two at a time; `KEEP=1` keeps them).
 |---|---|
 | `STEPS` | searches to run: `orig`, `presto`, `iqrm`, `step1` … `step4` (default `orig step1 step2 step3 step4`). Without `stepN` the script stops after the searches on the injected file. |
 | `FINDER` | search command without `--proc_path` (default: the production Heimdall + FETCH search) |
-| `CODE` | path of `frb-rfi-clean` (default: the clone containing the script) |
+| `CODE` | path of `rfine` (default: the clone containing the script) |
 | `KEEP` | `1` to keep all intermediate filterbanks |
 
 The comparison searches run on the injected file before any cleaning: `presto` with `rfifind`

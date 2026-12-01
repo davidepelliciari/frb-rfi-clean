@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from frbclean.commonmode import CommonModeConfig, run_commonmode  # noqa: E402
+from rfine.commonmode import CommonModeConfig, run_commonmode  # noqa: E402
 
 
 def main(argv=None):

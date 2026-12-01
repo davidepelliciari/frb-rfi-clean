@@ -5,8 +5,8 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT)); sys.path.insert(0, str(ROOT / "tests"))
 import synth_impulses as si  # noqa: E402
-from frbclean.impulses import ImpulseConfig, run_impulses  # noqa: E402
-from frbclean.survey import SurveyConfig, run_survey  # noqa: E402
+from rfine.impulses import ImpulseConfig, run_impulses  # noqa: E402
+from rfine.survey import SurveyConfig, run_survey  # noqa: E402
 from test_inject_frb import load, measure_snr  # noqa: E402
 
 FRBS = [(2.2, 30, 0.001, 1.0), (5.3, 100, 0.002, 0.6), (8.4, 300, 0.005, 0.4), (11.5, 700, 0.002, 0.6),
@@ -67,7 +67,7 @@ def test_trains_and_raised_baseline(tmp_path):
 
 def test_misaligned_edges(tmp_path):
     """Impulsi con bordi sfasati tra le due meta' della banda: nessuna "scheggia" di 1-2 campioni residua."""
-    from frbclean.sigproc import write_header
+    from rfine.sigproc import write_header
     ts, nch, dur = 16e-6, 128, 3.5
     n = int(dur / ts)
     rng = np.random.default_rng(1)
@@ -97,7 +97,7 @@ def test_dense_irregular_trains(tmp_path):
     """Treni densi e irregolari (spaziature 2-6 ms, impulsi 0.5-3 ms, ampiezze diverse tra le due meta'
     della banda): nessuna protezione spuria (una traccia dispersa che collega impulsi diversi imita un FRB)
     e nessun impulso residuo, anche per errori di livello (che si sommano su canali e campioni)."""
-    from frbclean.sigproc import write_header
+    from rfine.sigproc import write_header
     ts, nch, dur = 16e-6, 128, 4.5
     n = int(dur / ts)
     rng = np.random.default_rng(3)

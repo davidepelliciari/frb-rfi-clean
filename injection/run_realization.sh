@@ -18,7 +18,7 @@
 # dalla ricerca (picco: due file). KEEP=1 li conserva tutti.
 #
 # Variabili d'ambiente:
-#   CODE    cartella di frb-rfi-clean (default: quella di questo script/..)
+#   CODE    cartella di rfine (default: quella di questo script/..)
 #   FINDER  comando di ricerca SENZA --proc_path (default: quello di produzione qui sotto)
 #   KEEP    1 = non cancellare i .fil intermedi
 #   IQRM_BIN, IQRM_ARGS, IQRM_BLOCK   eseguibile, opzioni e blocco [s] per "iqrmr"
@@ -85,7 +85,7 @@ baseline iqrm IQRM
 if [[ " $STEPS " == *" iqrmr "* ]]; then
     read -r NCH NBLK NCH10 < <(python3 -c "
 import sys; sys.path.insert(0, '$CODE')
-from frbclean.sigproc import Filterbank
+from rfine.sigproc import Filterbank
 fb = Filterbank('$(f orig)'); n = max(64, int(round($IQRM_BLOCK / fb.tsamp)))
 print(fb.nchans, n, max(1, int(round(0.1 * fb.nchans))))")
     ARGS=${IQRM_ARGS:-"-m $NCH10 -t 3 -k 5 -r noise"}

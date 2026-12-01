@@ -1,7 +1,7 @@
 """Filterbank sintetico con RFI periodico di due famiglie (50 Hz e 166.67 Hz), una pulsar e burst."""
 import numpy as np
 
-from frbclean.sigproc import write_header
+from rfine.sigproc import write_header
 
 KDM = 4.148808e3
 

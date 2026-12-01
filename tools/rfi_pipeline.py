@@ -138,7 +138,7 @@ def main(argv=None):
     size = inp.stat().st_size
     if a.tmax is not None:
         sys.path.insert(0, str(HERE.parent))
-        from frbclean.sigproc import Filterbank
+        from rfine.sigproc import Filterbank
         size = min(size, int(size * a.tmax / max(Filterbank(inp).duration, 1e-9)))
     n_tmp = (len(steps) - 1) if a.keep else min(2, len(steps) - 1)
     need_tmp = n_tmp * size

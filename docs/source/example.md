@@ -77,7 +77,7 @@ FRB 1 dedispersed at DM 300, before and after the pipeline, in units of each cha
 
 ## Effect on a single-pulse search
 
-The simplified CPU search of `frbclean.minisearch` (DM 25–400, S/N ≥ 7) on the original and on the
+The simplified CPU search of `rfine.minisearch` (DM 25–400, S/N ≥ 7) on the original and on the
 cleaned file:
 
 | | Original | After the pipeline |

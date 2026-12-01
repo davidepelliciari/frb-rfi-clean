@@ -5,8 +5,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from frbclean.sigproc import Filterbank, write_header, pack_bits, unpack_bits  # noqa: E402
-from frbclean.survey import SurveyConfig, run_survey  # noqa: E402
+from rfine.sigproc import Filterbank, write_header, pack_bits, unpack_bits  # noqa: E402
+from rfine.survey import SurveyConfig, run_survey  # noqa: E402
 
 TS = 64e-6
 NCH = 64

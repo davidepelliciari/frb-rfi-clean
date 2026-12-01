@@ -1,7 +1,7 @@
 """Filterbank sintetico con rumore di modo comune (rosso, accoppiamento variabile per canale) e FRB."""
 import numpy as np
 
-from frbclean.sigproc import write_header
+from rfine.sigproc import write_header
 
 KDM = 4.148808e3
 

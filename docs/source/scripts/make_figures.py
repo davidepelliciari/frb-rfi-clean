@@ -24,8 +24,8 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
-from frbclean import minisearch as ms  # noqa: E402
-from frbclean.sigproc import write_header  # noqa: E402
+from rfine import minisearch as ms  # noqa: E402
+from rfine.sigproc import write_header  # noqa: E402
 
 KDM = 4.148808e3
 TS, NCH, DUR = 64e-6, 128, 30.0

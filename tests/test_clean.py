@@ -8,9 +8,9 @@ sys.path.insert(0, str(ROOT)); sys.path.insert(0, str(ROOT / "tests")); sys.path
 import synth_medicina as sm  # noqa: E402
 import inject_frb as ij  # noqa: E402
 from test_inject_frb import make_noise_fil, load, measure_snr  # noqa: E402
-from frbclean import minisearch as ms  # noqa: E402
-from frbclean.clean import CleanConfig, parse_chan_list, read_flag_file, run_clean  # noqa: E402
-from frbclean.sigproc import Filterbank  # noqa: E402
+from rfine import minisearch as ms  # noqa: E402
+from rfine.clean import CleanConfig, parse_chan_list, read_flag_file, run_clean  # noqa: E402
+from rfine.sigproc import Filterbank  # noqa: E402
 
 FRBS = [(6.0, 12, 0.002, 300), (16.0, 12, 0.002, 300), (26.0, 12, 0.001, 100), (36.0, 12, 0.005, 500),
         (11.5, 12, 0.002, 300)]     # l'ultimo cade tra due salti di guadagno
@@ -127,7 +127,7 @@ def test_chan_parsing(tmp_path):
 
 
 def _write_fil(path, x, tsamp, fch1=1446.0, foff=-0.25):
-    from frbclean.sigproc import write_header
+    from rfine.sigproc import write_header
     items = [("HEADER_START", None), ("source_name", "T"), ("telescope_id", 0), ("machine_id", 0),
              ("data_type", 1), ("fch1", fch1), ("foff", foff), ("nchans", x.shape[1]), ("nbits", 8),
              ("nifs", 1), ("tstart", 60000.0), ("tsamp", tsamp), ("HEADER_END", None)]

@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from frbclean.spectrum import continuum, find_lines  # noqa: E402
+from rfine.spectrum import continuum, find_lines  # noqa: E402
 
 
 def load(d):

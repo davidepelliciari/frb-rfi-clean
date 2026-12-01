@@ -6,7 +6,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT)); sys.path.insert(0, str(ROOT / "injection"))
-from frbclean.sigproc import write_header  # noqa: E402
+from rfine.sigproc import write_header  # noqa: E402
 import completeness_plan as cp  # noqa: E402
 import recover  # noqa: E402
 

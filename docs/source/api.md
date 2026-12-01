@@ -1,14 +1,14 @@
 # Python API
 
-The command-line tools are thin wrappers around the `frbclean` package. Each step has a configuration
+The command-line tools are thin wrappers around the `rfine` package. Each step has a configuration
 dataclass and a `run_*` function that reads a filterbank and writes the cleaned one, so the steps can be
 called from Python:
 
 ```python
-from frbclean.clean import CleanConfig, run_clean
-from frbclean.periodic import PeriodicConfig, run_periodic
-from frbclean.impulses import ImpulseConfig, run_impulses
-from frbclean.commonmode import CommonModeConfig, run_commonmode
+from rfine.clean import CleanConfig, run_clean
+from rfine.periodic import PeriodicConfig, run_periodic
+from rfine.impulses import ImpulseConfig, run_impulses
+from rfine.commonmode import CommonModeConfig, run_commonmode
 
 summary = run_clean("in.fil", "step1.fil", CleanConfig(cell_sigma=6.0))
 print(summary["masked_channel_ranges"], summary["frac_cells_replaced"])
@@ -27,23 +27,23 @@ Each configuration is a dataclass; its fields are the options of the correspondi
 pages of the steps for their meaning).
 
 ```{eval-rst}
-.. autoclass:: frbclean.clean.CleanConfig
+.. autoclass:: rfine.clean.CleanConfig
    :class-doc-from: init
    :no-index:
 
-.. autoclass:: frbclean.periodic.PeriodicConfig
+.. autoclass:: rfine.periodic.PeriodicConfig
    :class-doc-from: init
    :no-index:
 
-.. autoclass:: frbclean.impulses.ImpulseConfig
+.. autoclass:: rfine.impulses.ImpulseConfig
    :class-doc-from: init
    :no-index:
 
-.. autoclass:: frbclean.commonmode.CommonModeConfig
+.. autoclass:: rfine.commonmode.CommonModeConfig
    :class-doc-from: init
    :no-index:
 
-.. autoclass:: frbclean.survey.SurveyConfig
+.. autoclass:: rfine.survey.SurveyConfig
    :class-doc-from: init
    :no-index:
 ```
@@ -58,7 +58,7 @@ pages of the steps for their meaning).
 
 `report` overrides the path of the JSON summary; `tmax` limits the processing to the first `tmax` seconds.
 
-## SIGPROC I/O: `frbclean.sigproc`
+## SIGPROC I/O: `rfine.sigproc`
 
 | Object | Description |
 |---|---|
@@ -67,7 +67,7 @@ pages of the steps for their meaning).
 | `write_header(items)` | bytes of a SIGPROC header from a list of `(key, value)` items |
 | `pack_bits(values, nbits)` / `unpack_bits(raw, nbits)` | packing of 1/2/4-bit data |
 
-## Simplified single-pulse search: `frbclean.minisearch`
+## Simplified single-pulse search: `rfine.minisearch`
 
 `run(path, dm_min=25, dm_max=700, thresh=8.0, max_width=1024, tol=1.25, tmax=None)` returns the raw
 detections and the clustered candidates (dictionaries with time `t`, `dm`, `snr`, width). It performs

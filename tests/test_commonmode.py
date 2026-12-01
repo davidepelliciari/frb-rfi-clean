@@ -6,7 +6,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT)); sys.path.insert(0, str(ROOT / "tests"))
 import synth_commonmode as sc  # noqa: E402
-from frbclean.commonmode import CommonModeConfig, run_commonmode  # noqa: E402
+from rfine.commonmode import CommonModeConfig, run_commonmode  # noqa: E402
 from test_inject_frb import load  # noqa: E402
 
 TS = 64e-6
@@ -50,7 +50,7 @@ def test_white_noise_untouched_snr(tmp_path):
 def test_no_block_offsets_with_skewed_noise(tmp_path):
     """Con media != mediana nei canali (RFI positivo sparso, variabile nel tempo) la sottrazione non deve
     introdurre offset diversi per blocco e canale (gli scalini che la prima versione lasciava)."""
-    from frbclean.sigproc import write_header
+    from rfine.sigproc import write_header
     ts, nch, dur = 64e-6, 64, 40.0
     n = int(dur / ts)
     rng = np.random.default_rng(7)

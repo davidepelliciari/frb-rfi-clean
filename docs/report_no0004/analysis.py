@@ -28,7 +28,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent))
-from frbclean.survey import Event  # noqa: E402
+from rfine.survey import Event  # noqa: E402
 
 KDM = 4.148808e3
 NUM: dict = {}
@@ -306,7 +306,7 @@ def figures(d, ev, c, P, rad, eps, cnt, r1416, jump, summ):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    from frbclean import survey_plots
+    from rfine import survey_plots
 
     figdir = HERE / "fig"
     # (1) figure standard del survey, rigenerate dai dati

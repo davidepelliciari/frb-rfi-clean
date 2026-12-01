@@ -30,7 +30,7 @@
 \title{\textbf{Una pipeline di rimozione degli RFI per la ricerca di FRB in banda L}\\[4pt]
 \large Analisi dell'osservazione \file{ag278m_mc_no0004_processed.fil}, i quattro step di pulizia\\
 e il pilota della campagna di completezza}
-\author{Progetto \file{frb-rfi-clean}}
+\author{Progetto \file{rfine}}
 \date{24 novembre 2026 \\ \small (prima versione: 18 novembre 2026)}
 
 \begin{document}
@@ -38,7 +38,7 @@ e il pilota della campagna di completezza}
 
 \begin{abstract}
 \noindent
-Questo documento descrive il progetto \file{frb-rfi-clean}: una pipeline automatica di rimozione delle interferenze
+Questo documento descrive il progetto \file{rfine}: una pipeline automatica di rimozione delle interferenze
 radio (RFI) da file SIGPROC filterbank, da applicare prima della ricerca di \emph{fast radio burst} (FRB) con Heimdall
 e FETCH. La prima parte (Sez.~\ref{sec:intro}--\ref{sec:discussion}) riporta gli strumenti di base (lettura e taglio
 dei filterbank, iniezione di FRB sintetici, censimento degli RFI) e l'analisi iniziale di un'osservazione di
@@ -149,7 +149,7 @@ di qualche decina. Ogni criterio basato su ``massima significatività a DM\,0'' 
 \section{Strumenti sviluppati}
 \label{sec:tools}
 
-Tutto il codice è nel repository \url{https://github.com/davidepelliciari/frb-rfi-clean}. I prodotti del
+Tutto il codice è nel repository \url{https://github.com/davidepelliciari/rfine}. I prodotti del
 censimento sul file completo sono in \url{https://github.com/davidepelliciari/frb-rfi-data}.
 Le dipendenze sono \texttt{numpy}, \texttt{scipy} e, per i grafici, \texttt{matplotlib}.
 I test automatici (\texttt{pytest}, 26 test) coprono tutti i moduli descritti.
@@ -163,7 +163,7 @@ I test automatici (\texttt{pytest}, 26 test) coprono tutti i moduli descritti.
     \texttt{nsamples}. Usa solo la libreria standard di Python, quindi si può copiare ed eseguire su qualunque
     macchina. Comandi: \texttt{info}, \texttt{cut} (inizio o centro + durata), \texttt{sample}
     ($N$ tagli distribuiti uniformemente).
-  \item \file{frbclean/sigproc.py}: lettura e scrittura a blocchi per qualsiasi \texttt{nbits}
+  \item \file{rfine/sigproc.py}: lettura e scrittura a blocchi per qualsiasi \texttt{nbits}
     $\in\{1,2,4,8,16,32\}$. Per $\texttt{nbits}<8$ si segue la convenzione SIGPROC (primo campione nei bit
     meno significativi del byte). Gestisce l'opzione \texttt{signed} per i dati a 8 bit.
 \end{itemize}
@@ -847,8 +847,8 @@ che la normalizzazione dello step 1, che segue i salti di guadagno, li elimina t
 \label{app:repro}
 
 \begin{itemize}
-  \item Codice: \url{https://github.com/davidepelliciari/frb-rfi-clean}. Strumenti in \file{tools/},
-    \file{injection/}, \file{frbclean/}; test in \file{tests/}.
+  \item Codice: \url{https://github.com/davidepelliciari/rfine}. Strumenti in \file{tools/},
+    \file{injection/}, \file{rfine/}; test in \file{tests/}.
   \item Censimento sul file completo, eseguito sul cluster di Medicina con i parametri di default:
 \begin{Verbatim}[fontsize=\small,breaklines=true]
 python3 tools/rfi_survey.py ag278m_mc_no0004_processed.fil --out survey_no0004_full/

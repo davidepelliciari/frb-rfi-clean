@@ -4,8 +4,8 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT)); sys.path.insert(0, str(ROOT / "tests"))
-from frbclean.sigproc import write_header  # noqa: E402
-from frbclean.periodic import PeriodicConfig, run_periodic  # noqa: E402
+from rfine.sigproc import write_header  # noqa: E402
+from rfine.periodic import PeriodicConfig, run_periodic  # noqa: E402
 from test_inject_frb import load, measure_snr  # noqa: E402
 
 TS, NCH, DUR = 64e-6, 64, 20.0
@@ -103,7 +103,7 @@ def test_survey_spectrum_and_compare(tmp_path):
     """rfi_survey --spectrum trova 50/100/150 Hz come famiglia di 50 Hz; compare_spectra misura la riduzione."""
     import csv as _csv
     import subprocess
-    from frbclean.survey import SurveyConfig, run_survey
+    from rfine.survey import SurveyConfig, run_survey
     _make(tmp_path / "m.fil", 50.0, None, seed=5)
     run_periodic(tmp_path / "m.fil", tmp_path / "p.fil", PeriodicConfig(segment=5.0), verbose=False)
     for name in ("m", "p"):
@@ -124,7 +124,7 @@ def test_survey_spectrum_and_compare(tmp_path):
 def test_two_families_common_fundamental_and_pulsar_protected(tmp_path):
     """50 Hz + treno di impulsi a 166.67 Hz -> fondamentale comune 16.667 Hz; la pulsar dispersa resta intatta."""
     import synth_periodic as sp
-    from frbclean.periodic import _fold_long
+    from rfine.periodic import _fold_long
     B = ((4.0, 100, 0.002, 1.0), (11.0, 30, 0.02, 0.3))
     psr = (0.0337, 40, 0.001, 0.4)
     kw = dict(ts=50e-6, nch=64, dur=16.0, pulsar=psr, bursts=B)
