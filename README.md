@@ -4,7 +4,7 @@
 from SIGPROC filterbank data before a single-pulse (FRB) search, with a dispersion veto that protects dispersed
 signals.
 
-📖 **Documentation: <https://rfine.readthedocs.io>**
+📖 **Documentation: <https://rfine.readthedocs.io/en/latest/>**
 
 ## Installation
 
