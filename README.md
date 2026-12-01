@@ -275,5 +275,8 @@ Ricerche di confronto (`STEPS` con `presto` e/o `iqrm`), sul file iniettato e pr
 `presto` usa `FRB_HF_Finder.py --do_rfifind PRESTO` (rfifind; in Heimdall sono esclusi solo i canali,
 `-zap_chans`, non gli intervalli di tempo mascherati), `iqrm` usa `--do_rfifind IQRM` (canali sostituiti
 da iqrm_apollo su tutto il file). Lo script le esegue tramite un collegamento al file iniettato e cancella
-il file riscritto da IQRM.
+il file riscritto da IQRM. Attenzione: `FRB_HF_Finder.py` passa a `iqrm_apollo_cli` `-s` = numero totale di
+campioni, cioe' un solo blocco per tutto il file (maschera statica), e per MC/NT una soglia di 1 sigma. Per il
+confronto con IQRM come raccomandato da Morello et al. (blocchi di ~1 s, soglia 3, raggio 10% dei canali) usare
+`iqrmr` in `STEPS` (`IQRM_BLOCK`, `IQRM_ARGS`, `IQRM_BIN` per cambiare blocco, opzioni ed eseguibile).
 

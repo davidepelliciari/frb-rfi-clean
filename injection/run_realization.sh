@@ -21,10 +21,16 @@
 #   CODE    cartella di frb-rfi-clean (default: quella di questo script/..)
 #   FINDER  comando di ricerca SENZA --proc_path (default: quello di produzione qui sotto)
 #   KEEP    1 = non cancellare i .fil intermedi
+#   IQRM_BIN, IQRM_ARGS, IQRM_BLOCK   eseguibile, opzioni e blocco [s] per "iqrmr"
 #   STEPS   ricerche da fare (default "orig step1 step2 step3 step4"). Oltre agli step:
 #             presto  ricerca sul file iniettato con FRB_HF_Finder --do_rfifind PRESTO (rfifind -> canali
 #                     esclusi in Heimdall con -zap_chans; i tempi mascherati non sono applicati)
-#             iqrm    ricerca con --do_rfifind IQRM (canali sostituiti da iqrm_apollo, nuovo .fil)
+#             iqrm    ricerca con --do_rfifind IQRM (canali sostituiti da iqrm_apollo, nuovo .fil). NB:
+#                     FRB_HF_Finder passa a iqrm_apollo -s = numero totale di campioni, cioe' UN SOLO
+#                     blocco per tutto il file (maschera statica), e per MC/NT soglia 1 sigma
+#             iqrmr   IQRM "raccomandato" (Morello et al.): iqrm_apollo lanciato direttamente su blocchi di
+#                     IQRM_BLOCK secondi (default 1) con IQRM_ARGS (default "-t 3 -k 5 -r noise" e raggio
+#                     -m pari al 10% dei canali); poi la ricerca normale sul file prodotto
 #           Se STEPS non contiene step1..step4 ci si ferma dopo le ricerche sul file iniettato (es.
 #           STEPS=orig per il file di riferimento di solo rumore). Campagna completa:
 #           STEPS="orig presto iqrm step1 step2 step3 step4".
@@ -37,6 +43,8 @@ ORIG=$(readlink -f "$1"); PARAMS=$(readlink -f "$2"); WORK=$3; SEED=${4:-1}
 CODE=${CODE:-$(readlink -f "$(dirname "$0")/..")}
 FINDER=${FINDER:-"python /home/ageminardi/GEM_FRB/FRB_Finder/FRB_HF_Finder.py --telescope MC --boxcar_max 8192 --gold_prob 0.7 --snr_cut 8 --fetch_model a --gpu_id 1 --NOT_mv_analysed --NOT_slack --dm_low 25 --dm_high 700"}
 KEEP=${KEEP:-0}
+IQRM_BIN=${IQRM_BIN:-/home/ageminardi/iqrm_apollo/build/iqrm_apollo/iqrm_apollo_cli}
+IQRM_BLOCK=${IQRM_BLOCK:-1.0}
 STEPS=${STEPS:-"orig step1 step2 step3 step4"}
 OBS=$(basename "$(dirname "$ORIG")"); NAME=$(basename "$ORIG")
 [[ "$NAME" == *_processed.fil ]] || NAME="${NAME%.fil}_processed.fil"
@@ -74,6 +82,18 @@ python3 "$CODE/injection/inject_frb.py" --fil "$ORIG" --params "$PARAMS" --out "
 [[ " $STEPS " == *" orig "* ]] && search orig
 baseline presto PRESTO
 baseline iqrm IQRM
+if [[ " $STEPS " == *" iqrmr "* ]]; then
+    read -r NCH NBLK NCH10 < <(python3 -c "
+import sys; sys.path.insert(0, '$CODE')
+from frbclean.sigproc import Filterbank
+fb = Filterbank('$(f orig)'); n = max(64, int(round($IQRM_BLOCK / fb.tsamp)))
+print(fb.nchans, n, max(1, int(round(0.1 * fb.nchans))))")
+    ARGS=${IQRM_ARGS:-"-m $NCH10 -t 3 -k 5 -r noise"}
+    log "IQRM raccomandato: $IQRM_BIN $ARGS -s $NBLK (blocchi di $IQRM_BLOCK s) -f $NCH"
+    "$IQRM_BIN" $ARGS -s "$NBLK" -f "$NCH" -i "$(f orig)" -o "$(f iqrmr)" > "$WORK/logs/iqrmr.log" 2>&1
+    search iqrmr
+    rm -f "$(f iqrmr)"
+fi
 if [[ ! " $STEPS " =~ \ step[1-4]\  ]]; then
     drop orig; log "fatto (solo ricerche sul file iniettato)"; exit 0
 fi
