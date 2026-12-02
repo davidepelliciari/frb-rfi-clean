@@ -22,6 +22,7 @@
 #   FINDER  comando di ricerca SENZA --proc_path (default: quello di produzione qui sotto)
 #   KEEP    1 = non cancellare i .fil intermedi
 #   IQRM_BIN, IQRM_ARGS, IQRM_BLOCK   eseguibile, opzioni e blocco [s] per "iqrmr"
+#   RFICLEAN_BIN, RFICLEAN_ARGS       eseguibile e opzioni per "rficlean"
 #   STEPS   ricerche da fare (default "orig step1 step2 step3 step4"). Oltre agli step:
 #             presto  ricerca sul file iniettato con FRB_HF_Finder --do_rfifind PRESTO (rfifind -> canali
 #                     esclusi in Heimdall con -zap_chans; i tempi mascherati non sono applicati)
@@ -31,6 +32,11 @@
 #             iqrmr   IQRM "raccomandato" (Morello et al.): iqrm_apollo lanciato direttamente su blocchi di
 #                     IQRM_BLOCK secondi (default 1) con IQRM_ARGS (default "-t 3 -k 5 -r noise" e raggio
 #                     -m pari al 10% dei canali); poi la ricerca normale sul file prodotto
+#             rficlean  RFIClean (Maan et al. 2021: periodico nel dominio di Fourier, impulsi nella serie a
+#                     banda intera, righe a banda stretta) con RFICLEAN_ARGS (default: le opzioni di esempio
+#                     dell'autore, "-t 8192 -ft 5 -st 10 -rt 4 -white"); poi la ricerca normale
+#             zerodm  filtro a DM zero classico (Eatough et al. 2009): rfi_commonmode.py --mode zerodm sul file
+#                     iniettato (g = 1 per tutti i canali); poi la ricerca normale
 #           Se STEPS non contiene step1..step4 ci si ferma dopo le ricerche sul file iniettato (es.
 #           STEPS=orig per il file di riferimento di solo rumore). Campagna completa:
 #           STEPS="orig presto iqrm step1 step2 step3 step4".
@@ -45,6 +51,8 @@ FINDER=${FINDER:-"python /home/ageminardi/GEM_FRB/FRB_Finder/FRB_HF_Finder.py --
 KEEP=${KEEP:-0}
 IQRM_BIN=${IQRM_BIN:-/home/ageminardi/iqrm_apollo/build/iqrm_apollo/iqrm_apollo_cli}
 IQRM_BLOCK=${IQRM_BLOCK:-1.0}
+RFICLEAN_BIN=${RFICLEAN_BIN:-rficlean}
+RFICLEAN_ARGS=${RFICLEAN_ARGS:-"-t 8192 -ft 5 -st 10 -rt 4 -white"}
 STEPS=${STEPS:-"orig step1 step2 step3 step4"}
 OBS=$(basename "$(dirname "$ORIG")"); NAME=$(basename "$ORIG")
 [[ "$NAME" == *_processed.fil ]] || NAME="${NAME%.fil}_processed.fil"
@@ -93,6 +101,20 @@ print(fb.nchans, n, max(1, int(round(0.1 * fb.nchans))))")
     "$IQRM_BIN" $ARGS -s "$NBLK" -f "$NCH" -i "$(f orig)" -o "$(f iqrmr)" > "$WORK/logs/iqrmr.log" 2>&1
     search iqrmr
     rm -f "$(f iqrmr)"
+fi
+if [[ " $STEPS " == *" rficlean "* ]]; then
+    log "RFIClean: $RFICLEAN_BIN $RFICLEAN_ARGS"
+    "$RFICLEAN_BIN" $RFICLEAN_ARGS -ps "$WORK/logs/rficlean.ps" -o "$(f rficlean)" "$(f orig)" \
+        > "$WORK/logs/rficlean.log" 2>&1
+    [ -s "$(f rficlean)" ] || { log "ERRORE: RFIClean non ha prodotto $(f rficlean) (vedi $WORK/logs/rficlean.log)"; exit 1; }
+    search rficlean
+    rm -f "$(f rficlean)"
+fi
+if [[ " $STEPS " == *" zerodm "* ]]; then
+    log "filtro a DM zero classico"
+    python3 "$CODE/tools/rfi_commonmode.py" "$(f orig)" "$(f zerodm)" --mode zerodm > "$WORK/logs/zerodm.log" 2>&1
+    search zerodm
+    rm -f "$(f zerodm)"
 fi
 if [[ ! " $STEPS " =~ \ step[1-4]\  ]]; then
     drop orig; log "fatto (solo ricerche sul file iniettato)"; exit 0

@@ -70,7 +70,9 @@ they are no longer needed (at most two at a time; `KEEP=1` keeps them).
 | `CODE` | path of `rfine` (default: the clone containing the script) |
 | `KEEP` | `1` to keep all intermediate filterbanks |
 
-The comparison searches run on the injected file before any cleaning: `presto` with `rfifind`
+Further comparison searches: `iqrmr` (IQRM in the configuration recommended by its authors: 1-s blocks, threshold 3,
+radius 10% of the channels), `rficlean` (RFIClean, Maan et al. 2021; options in `RFICLEAN_ARGS`) and `zerodm` (the
+classic zero-DM filter, Eatough et al. 2009). The comparison searches run on the injected file before any cleaning: `presto` with `rfifind`
 (only channels are excluded in the search; the masked time intervals are not applied) and `iqrm` with
 IQRM channel replacement.
 
