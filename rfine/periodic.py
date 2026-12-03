@@ -75,42 +75,86 @@ class PeriodicConfig:
 
 
 # =========================================================================== analisi
-def analyze(path, cfg: PeriodicConfig, verbose=True, tmax=None):
-    fb = Filterbank(path)
-    ts, nch = fb.tsamp, fb.nchans
-    nsamp = fb.nsamp if tmax is None else min(fb.nsamp, int(tmax / ts))
-    L = 1 << int(round(np.log2(max(64, cfg.welch_seg / ts))))
-    q_edges = np.linspace(0, nch, 5).round().astype(int)
-    Mq = np.zeros((nch, 4), np.float32)
-    for j in range(4):
-        Mq[q_edges[j]:q_edges[j + 1], j] = 1
-    qfreq = np.array([fb.freqs[q_edges[j]:q_edges[j + 1]].mean() for j in range(4)])
-    full = np.empty(nsamp, np.float32)
-    quart = np.zeros((nsamp // 4, 4), np.float32)
-    win = np.hanning(L)
-    U = (win ** 2).mean()
-    psd = np.zeros(L // 2 + 1)
-    nps = 0
-    t0 = time.time()
-    for s0, raw in fb.blocks(L, 0, nsamp):
+class _Spectrum:
+    """Spettro della serie a banda intera a DM 0 e serie dei quarti di banda, accumulati a blocchi di L campioni
+    (segmenti di Welch). I dati si possono fornire a pezzi di qualunque lunghezza (feed): vengono rielaborati
+    esattamente negli stessi blocchi di L campioni, quindi il risultato non dipende dalla suddivisione."""
+
+    def __init__(self, fb, cfg, nsamp):
+        self.fb, self.ts, self.nsamp = fb, fb.tsamp, nsamp
+        nch = fb.nchans
+        self.L = L = 1 << int(round(np.log2(max(64, cfg.welch_seg / self.ts))))
+        q_edges = np.linspace(0, nch, 5).round().astype(int)
+        self.Mq = np.zeros((nch, 4), np.float32)
+        for j in range(4):
+            self.Mq[q_edges[j]:q_edges[j + 1], j] = 1
+        self.qfreq = np.array([fb.freqs[q_edges[j]:q_edges[j + 1]].mean() for j in range(4)])
+        self.full = np.empty(nsamp, np.float32)
+        self.quart = np.zeros((nsamp // 4, 4), np.float32)
+        self.win = np.hanning(L)
+        self.U = (self.win ** 2).mean()
+        self.psd = np.zeros(L // 2 + 1)
+        self.nps = 0
+        self.pos = 0                 # campioni gia' elaborati
+        self.pend = []               # pezzi in attesa di completare un blocco di L campioni
+        self.npend = 0
+
+    def _block(self, s0, raw):
         n = raw.shape[0]
         xf = raw.astype(np.float32)
-        full[s0:s0 + n] = xf.sum(1)
-        q = xf @ Mq
+        self.full[s0:s0 + n] = xf.sum(1)
+        q = xf @ self.Mq
         m = (n // 4)
         if m and s0 % 4 == 0:
-            quart[s0 // 4:s0 // 4 + m] = q[: m * 4].reshape(m, 4, 4).sum(1)
-        if n == L:
-            y = (full[s0:s0 + n] - full[s0:s0 + n].mean()) * win
-            psd += np.abs(np.fft.rfft(y)) ** 2
-            nps += 1
-    f = np.fft.rfftfreq(L, ts)
-    psd = psd / max(nps, 1) * 2 * ts / (L * U)
-    psd[0] = 0
+            self.quart[s0 // 4:s0 // 4 + m] = q[: m * 4].reshape(m, 4, 4).sum(1)
+        if n == self.L:
+            y = (self.full[s0:s0 + n] - self.full[s0:s0 + n].mean()) * self.win
+            self.psd += np.abs(np.fft.rfft(y)) ** 2
+            self.nps += 1
+
+    def feed(self, raw):
+        raw = raw[: max(0, self.nsamp - self.pos - self.npend)]
+        if not raw.shape[0]:
+            return
+        self.pend.append(raw)
+        self.npend += raw.shape[0]
+        if self.npend < self.L:
+            return
+        buf = np.concatenate(self.pend) if len(self.pend) > 1 else self.pend[0]
+        k = 0
+        while buf.shape[0] - k >= self.L:
+            self._block(self.pos, buf[k:k + self.L])
+            self.pos += self.L
+            k += self.L
+        rest = buf[k:]
+        self.pend = [rest] if rest.shape[0] else []
+        self.npend = rest.shape[0]
+
+    def result(self):
+        if self.npend:
+            buf = np.concatenate(self.pend) if len(self.pend) > 1 else self.pend[0]
+            self._block(self.pos, buf)
+            self.pos += buf.shape[0]
+            self.pend, self.npend = [], 0
+        L, ts = self.L, self.ts
+        f = np.fft.rfftfreq(L, ts)
+        psd = self.psd / max(self.nps, 1) * 2 * ts / (L * self.U)
+        psd[0] = 0
+        return dict(fb=self.fb, ts=ts, nsamp=self.nsamp, full=self.full, quart=self.quart, qfreq=self.qfreq, f=f, psd=psd)
+
+
+def analyze(path, cfg: PeriodicConfig, verbose=True, tmax=None):
+    fb = Filterbank(path)
+    nsamp = fb.nsamp if tmax is None else min(fb.nsamp, int(tmax / fb.tsamp))
+    sp = _Spectrum(fb, cfg, nsamp)
+    t0 = time.time()
+    for _, raw in fb.blocks(sp.L, 0, nsamp):
+        sp.feed(raw)
+    an = sp.result()
     if verbose:
-        print(f"  analisi: {nsamp * ts:.1f} s, spettro fino a {f[-1]:.0f} Hz (risoluzione {f[1]:.3f} Hz), "
+        print(f"  analisi: {nsamp * fb.tsamp:.1f} s, spettro fino a {an['f'][-1]:.0f} Hz (risoluzione {an['f'][1]:.3f} Hz), "
               f"{time.time() - t0:.0f} s", flush=True)
-    return dict(fb=fb, ts=ts, nsamp=nsamp, full=full, quart=quart, qfreq=qfreq, f=f, psd=psd)
+    return an
 
 
 def _fit_family(fl, w, f0, df, fnyq, tol=0.5):
@@ -308,14 +352,15 @@ def _subtract_segment(raw, s0, ts, fams, cfg, rng, lo, hi, dtype, nbits):
             groups.append(("general",) + _phase_groups(s0, n, ts, f))
     for g0 in range(0, nch, cfg.chan_group):
         g1 = min(nch, g0 + cfg.chan_group)
-        x = raw[:, g0:g1].astype(np.float32)
-        v0 = x[::8].var(0)
-        const = x.min(0) == x.max(0)                           # canali costanti (es. mascherati): non si toccano
+        rawg = raw[:, g0:g1]
+        x = None                     # float32 copy, made only if needed (the 'exact' branch converts while folding)
+        v0 = rawg[::8].astype(np.float32).var(0)
+        const = rawg.min(0) == rawg.max(0)                     # canali costanti (es. mascherati): non si toccano
         for grp in groups:
             if grp[0] == "exact":
                 _, K, ph0, ncyc, V = grp
                 buf = np.zeros((ncyc * K, g1 - g0), np.float32)
-                buf[ph0:ph0 + n] = x
+                buf[ph0:ph0 + n] = rawg if x is None else x
                 A = buf.reshape(ncyc, K, g1 - g0)
                 c = np.maximum(V.sum(0), 1)[:, None].astype(np.float32)
                 # clipped mean profile, in cache-sized groups of phase bins: the sums over the cycles of each
@@ -334,9 +379,11 @@ def _subtract_segment(raw, s0, ts, fams, cfg, rng, lo, hi, dtype, nbits):
                 T -= T.mean(0, keepdims=True)
                 T[:, const] = 0
                 A -= T[None]
-                x = buf[ph0:ph0 + n].copy()
+                x = buf[ph0:ph0 + n]         # view: buf is not used again
                 continue
             _, b, order, bs, nz, starts, cnt, K = grp
+            if x is None:
+                x = rawg.astype(np.float32)
             xs = x[order]                                         # campioni ordinati per fase
             c = cnt[:, None].astype(np.float64)
             S1 = np.add.reduceat(xs, starts, axis=0, dtype=np.float64)
@@ -370,7 +417,8 @@ def _subtract_segment(raw, s0, ts, fams, cfg, rng, lo, hi, dtype, nbits):
     return out, (float(np.median(removed_var)) if removed_var else 0.0)
 
 
-def subtract(path, out, fams, cfg: PeriodicConfig, verbose=True, tmax=None):
+def subtract(path, out, fams, cfg: PeriodicConfig, verbose=True, tmax=None, spectrum=False):
+    """Con spectrum=True restituisce anche l'analisi (come analyze) dell'output, calcolata mentre lo si scrive."""
     fb = Filterbank(path)
     ts = fb.tsamp
     nsamp = fb.nsamp if tmax is None else min(fb.nsamp, int(tmax / ts))
@@ -384,12 +432,15 @@ def subtract(path, out, fams, cfg: PeriodicConfig, verbose=True, tmax=None):
     items = [(k, (nsamp if k == "nsamples" else v)) for k, v in fb.items]
     seg_info = []
     t0 = time.time()
+    sp = _Spectrum(fb, cfg, nsamp) if spectrum else None
     with open(out, "wb") as fo:
         fo.write(write_header(items))
         for s0 in range(0, nsamp, nseg):
             n = min(nseg, nsamp - s0)
             raw = fb.read(s0, n)
             y, vr = _subtract_segment(raw, s0, ts, fams, cfg, rng, lo, hi, fb.dtype, fb.nbits)
+            if sp is not None:
+                sp.feed(y)
             if fb.nbits < 8:
                 fo.write(pack_bits(y.astype(np.uint8).ravel(), fb.nbits).tobytes())
             else:
@@ -398,6 +449,10 @@ def subtract(path, out, fams, cfg: PeriodicConfig, verbose=True, tmax=None):
             if verbose:
                 print(f"  sottrazione: t={s0 * ts:8.1f} s, varianza per canale rimossa {vr * 100:.3f}%  "
                       f"({time.time() - t0:.0f} s)", flush=True)
+    if sp is not None:
+        an = sp.result()
+        an["fb"] = Filterbank(out)
+        return seg_info, an
     return seg_info
 
 
@@ -530,17 +585,16 @@ def run_periodic(path, out, cfg: PeriodicConfig | None = None, verbose=True, rep
         if verbose:
             print(f"Sottrazione (iterazione {it}): {len(todo)} famiglie")
         tmp = out if src == Path(path) else out.with_name(out.name + ".tmp")
-        seg = subtract(src, tmp, todo, cfg, verbose, tmax)
-        an_out = None
+        seg, an = subtract(src, tmp, todo, cfg, verbose, tmax, spectrum=True)
+        an_out = dict(f=an["f"], psd=an["psd"])       # spectrum of the new output, computed while writing it
         if tmp != out:
             os.replace(tmp, out)
+            an["fb"] = Filterbank(out)
         src = out
         history.append(dict(iteration=it, families=[f["f_use"] for f in todo], segments=seg))
         if it >= cfg.iterations or cfg.freqs:
             break
-        an = analyze(out, cfg, verbose, tmax)
         _, fams = _families_for(an, cfg, verbose)
-        an_out = dict(f=an["f"], psd=an["psd"])     # spectrum of the current output (valid until the next subtraction)
         del an
     if verbose:
         print("Verifica: spettro dell'output")

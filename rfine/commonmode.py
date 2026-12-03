@@ -40,6 +40,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ._fast import med_mad
 from .sigproc import Filterbank, pack_bits, write_header
 
 MAD2SIG = 1.4826
@@ -119,8 +120,15 @@ def run_commonmode(path, out, cfg: CommonModeConfig | None = None, verbose=True,
     def stats(c0):
         n = min(nper, nsamp - c0)
         raw = fb.read(c0, n)
-        mu = raw.mean(0, dtype=np.float64)
-        _, sig = _robust(raw[::max(1, n // 8192)].astype(np.float32), 1)
+        if raw.dtype == np.uint8:
+            # exact: integer sums are exact in float64 in any order -> same value as raw.mean(0, dtype=float64)
+            mu = raw.sum(0, dtype=np.int64) / n
+            sub = raw[::max(1, n // 8192)]
+            _, mad = med_mad(sub.astype(np.float32), sub)
+            sig = MAD2SIG * mad
+        else:
+            mu = raw.mean(0, dtype=np.float64)
+            _, sig = _robust(raw[::max(1, n // 8192)].astype(np.float32), 1)
         return dict(c0=c0, n=n, raw=raw, mu=mu, sig=sig, tc=c0 + n / 2.0)
 
     def write(res):

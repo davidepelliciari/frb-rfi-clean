@@ -37,6 +37,7 @@ import numpy as np
 from scipy.ndimage import median_filter
 
 from .sigproc import Filterbank, pack_bits, write_header
+from ._fast import med_mad as _med_mad
 from .survey import flag_channels, group_ranges
 
 MAD2SIG = 1.4826
@@ -114,10 +115,10 @@ def read_flag_file(path) -> list[int]:
 
 
 # --------------------------------------------------------------------------- primo passaggio
-def _clipped_stats(x: np.ndarray, clip: float):
-    """Media e std clippate per colonna (x: campioni x canali, float32)."""
-    med = np.median(x, axis=0)
-    mad = MAD2SIG * np.median(np.abs(x - med), axis=0)
+def _clipped_stats(x: np.ndarray, clip: float, xi=None):
+    """Media e std clippate per colonna (x: campioni x canali, float32; xi: le stesse righe in uint8, se disponibili)."""
+    med, mad = _med_mad(x, xi)
+    mad = MAD2SIG * mad
     sd0 = x.std(axis=0)
     s = np.where(mad > 0, mad, sd0)
     good = np.abs(x - med) <= clip * np.where(s > 0, s, 1)
@@ -158,9 +159,16 @@ def detect_changepoints(fb: Filterbank, cfg: CleanConfig, verbose=True) -> np.nd
         M[edges[j]:edges[j + 1], j] = 1
     nper = max(r, (2 ** 26 // max(1, fb.bytes_per_samp)) // r * r)
     series = []
+    exact_int = fb.nbits <= 8          # sums of <= 8-bit integers are exact in float32 in any order
     for s0, raw in fb.blocks(nper):
+        m = raw.shape[0] // r
+        if exact_int:
+            # same values as below (all partial sums are exact integers), computed 10-30x faster: first the
+            # sum over the r samples of each bin (integers), then over the channels of each sub-band
+            R_ = raw[: m * r].reshape(m, r, fb.nchans).sum(1, dtype=np.int32)
+            series.append((R_.astype(np.float32) @ M) / np.float32(r))
+            continue
         S = raw.astype(np.float32) @ M
-        m = S.shape[0] // r
         series.append(S[: m * r].reshape(m, r, nsub).mean(1))
     X = np.concatenate(series).astype(np.float64)
     n = X.shape[0]
@@ -243,12 +251,13 @@ def compute_stats(fb: Filterbank, cfg: CleanConfig, changepoints=None, verbose=T
         for k in range(w, w1):
             a, b = wins[k] - r0
             step = max(1, (b - a) // cfg.stat_nmax) if cfg.stat_nmax else cfg.stat_step
-            x = raw[a:b:step].astype(np.float32)
+            xi = raw[a:b:step]
+            x = xi.astype(np.float32)
             if x.shape[0] < 4:
                 if k > 0:
                     loc[k], sca[k] = loc[k - 1], sca[k - 1]
                 continue
-            loc[k], sca[k], kur[k], ouf[k] = _clipped_stats(x, cfg.clip_sigma)
+            loc[k], sca[k], kur[k], ouf[k] = _clipped_stats(x, cfg.clip_sigma, xi)
         if verbose:
             print(f"  statistiche: {w1 / nwin * 100:5.1f}%  ({time.time() - t0:.0f} s)", flush=True)
         w = w1
@@ -271,10 +280,11 @@ def _block_moments(raw, blk):
     n = raw.shape[0]
     if n < 64:
         return
-    sub = raw[:: max(1, n // 8192)].astype(np.float32)
+    subi = raw[:: max(1, n // 8192)]
+    sub = subi.astype(np.float32)
     c = sub.mean(0)
-    med = np.median(sub, 0)
-    mad = MAD2SIG * np.median(np.abs(sub - med), 0)
+    med, mad = _med_mad(sub, subi)
+    mad = MAD2SIG * mad
     s1 = np.zeros(raw.shape[1]); s2 = np.zeros_like(s1); s3 = np.zeros_like(s1); s4 = np.zeros_like(s1)
     nout = np.zeros_like(s1)
     for a in range(0, n, 32768):
