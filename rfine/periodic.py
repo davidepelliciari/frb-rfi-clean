@@ -44,6 +44,8 @@ from .sigproc import Filterbank, pack_bits, write_header
 from .spectrum import continuum, find_lines
 
 KDM = 4.148808e3
+CHUNK_SAMPLES = 4096          # rows per cache-sized piece in the element-wise passes (does not change the result)
+CHUNK_ELEMS = 1 << 20         # elements per cache-sized piece of the phase-folded arrays
 
 
 @dataclass
@@ -315,13 +317,20 @@ def _subtract_segment(raw, s0, ts, fams, cfg, rng, lo, hi, dtype, nbits):
                 buf = np.zeros((ncyc * K, g1 - g0), np.float32)
                 buf[ph0:ph0 + n] = x
                 A = buf.reshape(ncyc, K, g1 - g0)
-                Vf = V[:, :, None]
                 c = np.maximum(V.sum(0), 1)[:, None].astype(np.float32)
-                m = A.sum(0) / c
-                sd = np.sqrt(np.maximum((A * A).sum(0) / c - m * m, 0))
-                sd[sd <= 0] = np.inf
-                ok = (np.abs(A - m[None]) <= cfg.clip * sd[None]) & Vf
-                T = (A * ok).sum(0) / np.maximum(ok.sum(0), 1)
+                # clipped mean profile, in cache-sized groups of phase bins: the sums over the cycles of each
+                # bin are done in the same order, so the result is identical to doing all bins at once
+                T = np.empty((K, g1 - g0), np.float64)     # float32 / integer count -> float64, as before
+                kc = max(1, CHUNK_ELEMS // max(1, ncyc * (g1 - g0)))
+                for k0 in range(0, K, kc):
+                    k1 = min(K, k0 + kc)
+                    Ak = A[:, k0:k1]
+                    ck = c[k0:k1]
+                    m = Ak.sum(0) / ck
+                    sd = np.sqrt(np.maximum((Ak * Ak).sum(0) / ck - m * m, 0))
+                    sd[sd <= 0] = np.inf
+                    ok = (np.abs(Ak - m[None]) <= cfg.clip * sd[None]) & V[:, k0:k1, None]
+                    T[k0:k1] = (Ak * ok).sum(0) / np.maximum(ok.sum(0), 1)
                 T -= T.mean(0, keepdims=True)
                 T[:, const] = 0
                 A -= T[None]
@@ -352,9 +361,12 @@ def _subtract_segment(raw, s0, ts, fams, cfg, rng, lo, hi, dtype, nbits):
         if nbits == 32:
             out[:, g0:g1] = x
         else:
-            y = np.floor(x + rng.random(x.shape, dtype=np.float32)) if cfg.dither else np.rint(x)
-            y[:, const] = raw[:, g0:g1][:, const]
-            out[:, g0:g1] = np.clip(y, lo, hi)
+            for a0 in range(0, n, CHUNK_SAMPLES):       # same random numbers in the same order, cache-sized
+                a1 = min(n, a0 + CHUNK_SAMPLES)
+                xa = x[a0:a1]
+                y = np.floor(xa + rng.random(xa.shape, dtype=np.float32)) if cfg.dither else np.rint(xa)
+                y[:, const] = raw[a0:a1, g0:g1][:, const]
+                out[a0:a1, g0:g1] = np.clip(y, lo, hi)
     return out, (float(np.median(removed_var)) if removed_var else 0.0)
 
 
@@ -492,6 +504,7 @@ def run_periodic(path, out, cfg: PeriodicConfig | None = None, verbose=True, rep
     lines0, fams = _families_for(an0, cfg, verbose, manual=cfg.freqs)
     an0 = dict(f=an0["f"], psd=an0["psd"])          # libera le serie temporali (memoria)
     history = []
+    an_out = None
     src = Path(path)
     it = 0
     all_fams = []
@@ -518,6 +531,7 @@ def run_periodic(path, out, cfg: PeriodicConfig | None = None, verbose=True, rep
             print(f"Sottrazione (iterazione {it}): {len(todo)} famiglie")
         tmp = out if src == Path(path) else out.with_name(out.name + ".tmp")
         seg = subtract(src, tmp, todo, cfg, verbose, tmax)
+        an_out = None
         if tmp != out:
             os.replace(tmp, out)
         src = out
@@ -526,10 +540,16 @@ def run_periodic(path, out, cfg: PeriodicConfig | None = None, verbose=True, rep
             break
         an = analyze(out, cfg, verbose, tmax)
         _, fams = _families_for(an, cfg, verbose)
+        an_out = dict(f=an["f"], psd=an["psd"])     # spectrum of the current output (valid until the next subtraction)
         del an
     if verbose:
         print("Verifica: spettro dell'output")
-    an1 = analyze(out, cfg, False, tmax) if history else an0
+    if not history:
+        an1 = an0
+    elif an_out is not None:
+        an1 = an_out                                  # the output has not changed since it was last analysed
+    else:
+        an1 = analyze(out, cfg, False, tmax)
     lines1 = find_lines(an1["f"], an1["psd"], thresh=cfg.line_thresh, fmin=cfg.fmin_fund, nmax=cfg.nlines)
     rpath = Path(report) if report else Path(str(out) + ".periodic.json")
     base = str(rpath)[:-5] if str(rpath).endswith(".json") else str(rpath)

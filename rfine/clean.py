@@ -40,6 +40,7 @@ from .sigproc import Filterbank, pack_bits, write_header
 from .survey import flag_channels, group_ranges
 
 MAD2SIG = 1.4826
+CHUNK_SAMPLES = 4096          # rows per cache-sized piece in the element-wise passes (does not change the result)
 # varianza di una normale troncata a +-3 sigma: std(troncata) = 0.9866 * sigma
 TRUNC3 = 0.98658
 
@@ -127,9 +128,11 @@ def _clipped_stats(x: np.ndarray, clip: float):
     sd = np.sqrt(v) / (TRUNC3 if clip == 3.0 else 1.0)
     # momenti per la maschera automatica (sul sottocampione, senza clipping)
     xc = x - x.mean(0)
-    var = (xc ** 2).mean(0)
+    xc2 = xc * xc
+    var = xc2.mean(0)
     with np.errstate(invalid="ignore", divide="ignore"):
-        kurt = np.where(var > 0, (xc ** 4).mean(0) / var ** 2 - 3, 0)
+        # (xc^2)^2 instead of xc**4: ~15x faster (no pow), differs from it by ~1e-7 relative
+        kurt = np.where(var > 0, (xc2 * xc2).mean(0) / var ** 2 - 3, 0)
         outf = np.where(s > 0, (np.abs(x - med) > 6 * s).mean(0), 0)
     return m, sd, kurt, outf
 
@@ -383,8 +386,12 @@ def _normalize(raw, stats, loc, scale, s0, K):
             ctr = a + (np.arange(m) + 0.5) * K
             lo = _interp_rows(loc[sel], c, ctr)[:, None, :]
             sc = _interp_rows(scale[sel], c, ctr)[:, None, :]
-            x = raw[a - s0:a - s0 + m * K].reshape(m, K, nch).astype(np.float32)
-            z[a - s0:a - s0 + m * K] = ((x - lo) / sc).reshape(m * K, nch)
+            # in cache-sized groups of rows (same result as all at once, much faster)
+            step = max(1, CHUNK_SAMPLES // K)
+            for j in range(0, m, step):
+                j1 = min(m, j + step)
+                x = raw[a - s0 + j * K:a - s0 + j1 * K].reshape(j1 - j, K, nch).astype(np.float32)
+                z[a - s0 + j * K:a - s0 + j1 * K] = ((x - lo[j:j1]) / sc[j:j1]).reshape((j1 - j) * K, nch)
         r0 = a + m * K
         if r0 < b:
             smp = np.arange(r0, b) + 0.5
@@ -568,8 +575,11 @@ def run_clean(path, out, cfg: CleanConfig | None = None, verbose: bool = True, r
                 zc = z[: m * ncell].reshape(m, ncell, -1)
                 # varianza dalle differenze tra campioni consecutivi: insensibile ai segnali lisci
                 # (un FRB piu' largo di pochi campioni), sensibile al rumore aggiunto dall'RFI
-                dz = np.diff(zc, axis=1)
-                v = 0.5 * (dz * dz).mean(1)                 # (m, nchan), ~1 per rumore bianco
+                v = np.empty((m, zc.shape[2]), np.float32)  # (m, nchan), ~1 per rumore bianco
+                cstep = max(1, CHUNK_SAMPLES // ncell)
+                for j in range(0, m, cstep):                # cache-sized pieces (same result, faster)
+                    dz = np.diff(zc[j:j + cstep], axis=1)
+                    v[j:j + cstep] = 0.5 * (dz * dz).mean(1)
                 vl = v[:, live]
                 med = np.median(vl)
                 sv = MAD2SIG * np.median(np.abs(vl - med))
@@ -594,23 +604,26 @@ def run_clean(path, out, cfg: CleanConfig | None = None, verbose: bool = True, r
                 n_rows_flag += int(rows.sum())
                 flag_time.append((s0 * ts, nb / max(1, int(live.sum()) * m)))
             if cfg.sample_clip:
-                big = np.abs(z) > cfg.sample_clip
-                big[:, ~live] = False
-                k = int(big.sum())
-                if k:
-                    z[big] = rng.standard_normal(k).astype(np.float32)
-                n_clip += k
-            y = z * sig_o + mean_o
-            if fb.nbits != 32:
-                y = np.rint(y)
-                n_sat += int(((y < lo) | (y > hi)).sum())
-                y = np.clip(y, lo, hi)
-                if fb.nbits < 8:
-                    fo.write(pack_bits(y.astype(np.uint8).ravel(), fb.nbits).tobytes())
+                for a0 in range(0, n, CHUNK_SAMPLES):   # same random numbers, in the same order
+                    zz = z[a0:a0 + CHUNK_SAMPLES]
+                    big = np.abs(zz) > cfg.sample_clip
+                    big[:, ~live] = False
+                    k = int(big.sum())
+                    if k:
+                        zz[big] = rng.standard_normal(k).astype(np.float32)
+                    n_clip += k
+            for a0 in range(0, n, CHUNK_SAMPLES):       # cache-sized pieces (same result, faster)
+                y = z[a0:a0 + CHUNK_SAMPLES] * sig_o + mean_o
+                if fb.nbits != 32:
+                    y = np.rint(y)
+                    n_sat += int(((y < lo) | (y > hi)).sum())
+                    y = np.clip(y, lo, hi)
+                    if fb.nbits < 8:
+                        fo.write(pack_bits(y.astype(np.uint8).ravel(), fb.nbits).tobytes())
+                    else:
+                        fo.write(y.astype(fb.dtype).tobytes())
                 else:
-                    fo.write(y.astype(fb.dtype).tobytes())
-            else:
-                fo.write(y.astype(np.float32).tobytes())
+                    fo.write(y.astype(np.float32).tobytes())
             if verbose and (c0 // nper) % 50 == 0:
                 print(f"  pulizia: {min(1, c1 / nsamp) * 100:5.1f}%  ({time.time() - t0:.0f} s)", flush=True)
 

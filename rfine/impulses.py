@@ -50,6 +50,7 @@ from .sigproc import Filterbank, pack_bits, write_header
 
 KDM = 4.148808e3
 MAD2SIG = 1.4826
+CHUNK_SAMPLES = 4096          # rows per cache-sized piece in the element-wise passes (does not change the result)
 
 
 @dataclass
@@ -183,7 +184,8 @@ def _events(det, geo, cfg, core0, core1):
         if idx.size == 0:
             continue
         runs = np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1)
-        zmax = np.where(flag, Z, -np.inf).max(1)
+        zmax = np.full(Z.shape[0], -np.inf, Z.dtype)
+        zmax[idx] = np.where(flag[idx], Z[idx], -np.inf).max(1)
         for r in runs:
             p = r[np.argmax(zmax[r])]
             col = int(np.argmax(np.where(flag[p], Z[p], -np.inf)))
@@ -242,6 +244,27 @@ def _on_track(ev, tracks, geo, cfg):
     return False
 
 
+def _rowsum(V):
+    """Sum of the arrays in V in the same order (and with the same rounding) as numpy's sum over the last
+    axis of the stacked array (pairwise summation with 8 partial sums)."""
+    n = len(V)
+    if n < 8:
+        res = np.zeros_like(V[0])
+        for v in V:
+            res = res + v
+        return res
+    r = [V[j] for j in range(8)]
+    i, lim = 8, n - n % 8
+    while i < lim:
+        r = [r[j] + V[i + j] for j in range(8)]
+        i += 8
+    res = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]))
+    while i < n:
+        res = res + V[i]
+        i += 1
+    return res
+
+
 def _veto(ev, det, geo, cfg, excl=None):
     """
     True se l'evento va protetto: esiste una traccia dispersa con DM >= dm_min che passa per l'evento
@@ -291,7 +314,6 @@ def _veto(ev, det, geo, cfg, excl=None):
     for w in widths:
         Z = det[w][0]
         n = Z.shape[0]
-        sub = Z[:, 1:]
         stride = max(1, w // 4)
         dm_cap = dm_event if w == widths[-1] else min(dm_event, 4.0 * w / smear1)
         dstep = stride / max(geo.delay1.max(), 1e-9)
@@ -315,14 +337,23 @@ def _veto(ev, det, geo, cfg, excl=None):
         t0 = lo_t[:, None] + stride * k[None, :]                                           # (nD, nT)
         valid = t0 <= hi_t[:, None]
         t0 = np.where(valid, t0, lo_t[:, None])
-        idx = t0[:, :, None] + d[:, None, :]                                               # (nD, nT, ncols)
-        M = sub[idx, cols[None, None, :]]
+        # values along the tracks, gathered column by column from the rows spanned by the tracks only (small
+        # contiguous arrays that stay in the CPU cache); the sum over the sub-bands reproduces numpy's
+        # summation order exactly (_rowsum), so the result is identical to M.sum(2) on the full gather
+        r0 = int(t0.min())
+        r1 = int(t0.max() + d.max()) + 1
+        rel = (t0 - r0).astype(np.int32)
+        Zw = Z[r0:r1]
+        V = [np.ascontiguousarray(Zw[:, 1 + c]).take(rel + d[:, j].astype(np.int32)[:, None])
+             for j, c in enumerate(cols)]                                                    # ncols x (nD, nT)
         if excl is not None:
             st, en = excl[0] - w + 1, excl[1]
-            j = np.searchsorted(st, idx, side="right") - 1
-            inside = (j >= 0) & (idx < en[np.maximum(j, 0)])
-            M = np.where(inside, 0.0, M)
-        tot = np.where(valid, M.sum(2), -np.inf) / sq                                      # (nD, nT)
+            for j in range(len(V)):
+                idx = t0 + d[:, j][:, None]
+                jj = np.searchsorted(st, idx, side="right") - 1
+                inside = (jj >= 0) & (idx < en[np.maximum(jj, 0)])
+                V[j] = np.where(inside, 0.0, V[j])
+        tot = np.where(valid, _rowsum(V), -np.inf) / sq                                     # (nD, nT)
         per_dm = tot.max(1)
         lo = dms < cfg.dm_min
         if lo.any():
@@ -333,7 +364,7 @@ def _veto(ev, det, geo, cfg, excl=None):
                 best_hi, bdm, bw = float(per_dm[j]), float(dms[j]), w
                 i = int(np.argmax(tot[j]))
                 bt0 = int(t0[j, i])
-                track_frac = float(np.mean(M[j, i] > cfg.track_z))
+                track_frac = float(np.mean(np.array([v[j, i] for v in V]) > cfg.track_z))
     # coerenza: lungo la traccia migliore una buona frazione delle sottobande deve mostrare segnale
     # (un FRB e' esteso in frequenza; una traccia che raccoglie poche sottobande molto forti e' di
     # solito un'altra RFI attraversata per caso)
@@ -348,11 +379,11 @@ def _grow(X, subs, A, B, maxext, cfg):
     `subs` (serie a rumore unitario per campione): i bordi di un impulso possono essere sfasati tra
     sottobande, e un bordo rimasto fuori dal rettangolo diventa un nuovo impulso di 1-2 campioni."""
     n = X.shape[0]
-    sub = X[:, 1 + subs]
+    cols = 1 + subs
     k = np.sqrt(subs.size)
 
     def hot(i):
-        r = sub[i]
+        r = X[i, cols]          # one row at a time (copying X[:, cols] for every event was the main cost)
         return r.sum() / k > cfg.grow_snr or r.max() > cfg.grow_sub
 
     A, B = max(0, A), min(n, B)
@@ -365,8 +396,8 @@ def _grow(X, subs, A, B, maxext, cfg):
     return max(0, A - 1 if A < a0 else A), min(n, B + 1 if B > b0 else B)
 
 
-def _local_level(xf, chans, A, B, L, med, sig, hot, zthr):
-    """Livello per canale nelle righe [A, B) di xf.
+def _local_level(raw, chans, A, B, L, med, sig, hot, zthr):
+    """Livello per canale nelle righe [A, B) di raw (dati del blocco, tipo nativo).
 
     Di default il livello del blocco (mediana robusta del canale): dopo lo step 1 i dati sono gia'
     normalizzati e questo livello e' privo di bias. Un errore di livello anche piccolo e' pericoloso,
@@ -377,7 +408,7 @@ def _local_level(xf, chans, A, B, L, med, sig, hot, zthr):
     (S/N > zthr sulla somma dei canali): e' il caso di un impulso su un fondo rialzato, dove il livello
     del blocco lascerebbe un "buco". Il livello locale e' la media delle righe pulite piu' vicine di
     ciascun lato (cercate entro 2L righe, poi fino a 8L), interpolata linearmente tra i due lati. Restituisce (nchans,) o (B-A, nchans)."""
-    n = xf.shape[0]
+    n = raw.shape[0]
     m0, s0 = med[chans], sig[chans]
 
     def side(edge, direction):
@@ -390,7 +421,7 @@ def _local_level(xf, chans, A, B, L, med, sig, hot, zthr):
             rows = np.arange(lo, hi)[~hot[lo:hi]]
             rows = rows[-L:] if direction < 0 else rows[:L]
             if rows.size >= 8:
-                mu = xf[rows][:, chans].mean(0)
+                mu = raw[rows][:, chans].astype(np.float32).mean(0)
                 z = ((mu - m0) / s0).sum() * np.sqrt(rows.size / chans.size)
                 return mu, rows.mean(), z
         return None, None, 0.0
@@ -440,9 +471,10 @@ def run_impulses(path, out, cfg: ImpulseConfig | None = None, verbose=True, repo
             c1 = min(nsamp, c0 + nper)
             e0, e1 = max(0, c0 - margin), min(nsamp, c1 + margin)
             raw = fb.read(e0, e1 - e0)
-            xf = raw.astype(np.float32)
-            med, sig = _robust_sigma(xf, max(1, xf.shape[0] // 8192))
-            z = (xf - med) / sig
+            med, sig = _robust_sigma(raw[::max(1, raw.shape[0] // 8192)].astype(np.float32))
+            z = np.empty(raw.shape, np.float32)
+            for a0 in range(0, raw.shape[0], CHUNK_SAMPLES):     # cache-sized pieces (same result, faster)
+                z[a0:a0 + CHUNK_SAMPLES] = (raw[a0:a0 + CHUNK_SAMPLES].astype(np.float32) - med) / sig
             z[:, ~live] = 0
             X = _series(z, geo)
             del z
@@ -458,7 +490,7 @@ def run_impulses(path, out, cfg: ImpulseConfig | None = None, verbose=True, repo
                     bb.setdefault(ev["group"], []).append((ev["a"] - mh, ev["b"] + mh, id(ev)))
             # rettangolo di ogni evento (boxcar + margine, esteso sui bordi con segnale) e righe "calde"
             # (coperte da eventi, con qualche campione in piu'), escluse dalla stima del livello locale
-            hot = np.zeros(xf.shape[0], bool)
+            hot = np.zeros(raw.shape[0], bool)
             for ev in evs:
                 W = ev["W"]
                 m = max(2, int(cfg.margin_frac * W))
@@ -518,7 +550,7 @@ def run_impulses(path, out, cfg: ImpulseConfig | None = None, verbose=True, repo
                     continue
                 level = med[chans]
                 if cfg.local_level:
-                    level = _local_level(xf, chans, a + (c0 - e0), b + (c0 - e0),
+                    level = _local_level(raw, chans, a + (c0 - e0), b + (c0 - e0),
                                          max(int(cfg.flank / ts), int(cfg.flank_w * W), 8), med, sig, hot,
                                          cfg.level_z)
                 noise = level + sig[chans] * rng.standard_normal((b - a, chans.size)).astype(np.float32)

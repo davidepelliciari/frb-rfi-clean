@@ -43,6 +43,7 @@ import numpy as np
 from .sigproc import Filterbank, pack_bits, write_header
 
 MAD2SIG = 1.4826
+CHUNK_SAMPLES = 4096          # samples per chunk inside a block (cache-sized; does not change the result)
 
 
 @dataclass
@@ -74,13 +75,11 @@ def _excess(m, N, r):
     return float(s / (1.0 / np.sqrt(N * r)))
 
 
-def _split_excess(z, r):
-    """Come _excess, per la differenza tra la media della meta' alta e quella della meta' bassa dei canali:
+def _split_excess(d, h, N, r):
+    """Come _excess, per d = media della meta' alta dei canali (h) - media della meta' bassa (N - h):
     misura la parte correlata che un solo modo comune non descrive (1 = nessuna)."""
-    h = z.shape[1] // 2
-    if h < 1:
+    if h < 1 or N - h < 1:
         return np.nan
-    d = z[:, :h].mean(1) - z[:, h:].mean(1)
     # varianza attesa della differenza per canali indipendenti a rumore unitario: 1/h + 1/(N-h)
     k = d.size // r
     if k < 16:
@@ -88,7 +87,7 @@ def _split_excess(z, r):
     dd = d[: k * r].reshape(k, r).mean(1)
     dd = dd - np.median(dd)
     s = MAD2SIG * np.median(np.abs(dd))
-    return float(s / np.sqrt((1.0 / h + 1.0 / (z.shape[1] - h)) / r))
+    return float(s / np.sqrt((1.0 / h + 1.0 / (N - h)) / r))
 
 
 def run_commonmode(path, out, cfg: CommonModeConfig | None = None, verbose=True, report=None, tmax=None) -> dict:
@@ -120,9 +119,8 @@ def run_commonmode(path, out, cfg: CommonModeConfig | None = None, verbose=True,
     def stats(c0):
         n = min(nper, nsamp - c0)
         raw = fb.read(c0, n)
-        x = raw.astype(np.float32)
-        mu = x.mean(0, dtype=np.float64)
-        _, sig = _robust(x, max(1, n // 8192))
+        mu = raw.mean(0, dtype=np.float64)
+        _, sig = _robust(raw[::max(1, n // 8192)].astype(np.float32), 1)
         return dict(c0=c0, n=n, raw=raw, mu=mu, sig=sig, tc=c0 + n / 2.0)
 
     def write(res):
@@ -131,6 +129,10 @@ def run_commonmode(path, out, cfg: CommonModeConfig | None = None, verbose=True,
         else:
             fo.write(res.tobytes())
 
+    # each block is processed in chunks of `chunk` samples (a multiple of r), small enough to stay in the
+    # CPU cache: the result is identical to processing the whole block at once (row-wise operations, and
+    # the random numbers of the dithering are drawn in the same order), but much faster
+    chunk = r * max(1, CHUNK_SAMPLES // r)
     with open(out, "wb") as fo:
         fo.write(write_header(items))
         prev, cur = None, stats(starts[0]) if starts else None
@@ -143,31 +145,44 @@ def run_commonmode(path, out, cfg: CommonModeConfig | None = None, verbose=True,
                 write(raw)
                 prev, cur = cur, nxt
                 continue
-            # livello di ogni canale: media del blocco, interpolata linearmente tra i centri dei blocchi
-            # vicini (continua da un blocco all'altro). Con la media, e non la mediana, il modo comune ha
-            # media nulla e la sottrazione non introduce offset; con l'interpolazione non introduce scalini.
-            tt = c0 + np.arange(n) + 0.5
-            mu = np.empty((n, Nb), np.float32)
+            allok = bool(ok.all())
             mc = cur["mu"][ok]
-            left, right = tt < cur["tc"], tt >= cur["tc"]
-            for side, nb in ((left, prev), (right, nxt)):
-                if not side.any():
-                    continue
-                if nb is None:
-                    mu[side] = mc
-                else:
-                    f = ((tt[side] - cur["tc"]) / (nb["tc"] - cur["tc"])).astype(np.float32)[:, None]
-                    mu[side] = mc + (nb["mu"][ok] - mc) * f
-            x = raw[:, ok].astype(np.float32)
             s_ = sig[ok].astype(np.float32)
-            z = (x - mu) / s_
-            del mu
-            m = z.mean(1)
+            h = Nb // 2
+            k = n // r
+            m = np.empty(n, np.float32)
+            zlo = np.empty(n, np.float32)
+            zhi = np.empty(n, np.float32)
+            Z1 = np.empty((k, Nb), np.float32) if cfg.mode != "zerodm" else None
+            # pass 1: normalised data z (chunk by chunk) -> common mode m, its mean on fit_res, half-band means.
+            # Level of each channel: block mean, linearly interpolated between the centres of the neighbouring
+            # blocks (continuous from one block to the next). With the mean, and not the median, the common
+            # mode has zero mean and the subtraction introduces no offset; with the interpolation, no steps.
+            for a0 in range(0, n, chunk):
+                a1 = min(n, a0 + chunk)
+                x = (raw[a0:a1] if allok else raw[a0:a1, ok]).astype(np.float32)
+                tt = c0 + np.arange(a0, a1) + 0.5
+                mu = np.empty((a1 - a0, Nb), np.float32)
+                left, right = tt < cur["tc"], tt >= cur["tc"]
+                for side, nb in ((left, prev), (right, nxt)):
+                    if not side.any():
+                        continue
+                    if nb is None:
+                        mu[side] = mc
+                    else:
+                        f = ((tt[side] - cur["tc"]) / (nb["tc"] - cur["tc"])).astype(np.float32)[:, None]
+                        mu[side] = mc + (nb["mu"][ok] - mc) * f
+                # (not in place: numpy's in-place division can round differently from the out-of-place one)
+                x = (x - mu) / s_
+                m[a0:a1] = x.mean(1)
+                zlo[a0:a1] = x[:, :h].mean(1)
+                zhi[a0:a1] = x[:, h:].mean(1)
+                if Z1 is not None and a0 < k * r:
+                    b1 = min(a1, k * r)
+                    Z1[a0 // r:b1 // r] = x[: b1 - a0].reshape(-1, r, Nb).mean(1)
             if cfg.mode == "zerodm":
                 g = np.ones(Nb, np.float32)
             else:
-                k = n // r
-                Z1 = z[: k * r].reshape(k, r, Nb).mean(1)
                 M1 = Z1.mean(1)
                 Z1 = Z1 - Z1.mean(0)
                 M1 = M1 - M1.mean()
@@ -175,23 +190,31 @@ def run_commonmode(path, out, cfg: CommonModeConfig | None = None, verbose=True,
                 Mloo = (Nb * M1[:, None] - Z1) / (Nb - 1)
                 g = (Z1 * Mloo).sum(0) / np.maximum((Mloo * Mloo).sum(0), 1e-12)
                 g = np.clip(g, cfg.gain_min, cfg.gain_max).astype(np.float32)
-            y = z - m[:, None] * g[None, :]
+            # diagnostics; after the subtraction, the means over channels are those of z minus m x mean(g)
+            gall, glo, ghi = g.mean(), g[:h].mean(), g[h:].mean()
             ex_before.append(_excess(m, Nb, r))
-            ex_after.append(_excess(y.mean(1), Nb, r))
-            sp_before.append(_split_excess(z, r))
-            sp_after.append(_split_excess(y, r))
-            del z, y
+            ex_after.append(_excess(m - m * gall, Nb, r))
+            sp_before.append(_split_excess(zlo - zhi, h, Nb, r))
+            sp_after.append(_split_excess((zlo - m * glo) - (zhi - m * ghi), h, Nb, r))
             gfull = np.full(nch, np.nan, np.float32)
             gfull[ok] = g
             gains.append(gfull)
             tblk.append(c0 * ts)
-            outv = x - (s_ * g)[None, :] * m[:, None]
-            if is_int:
-                outv = np.floor(outv + rng.random(outv.shape, dtype=np.float32)) if cfg.dither else np.rint(outv)
-                outv = np.clip(outv, lo, hi)
-            res = raw.copy()
-            res[:, ok] = outv.astype(raw.dtype)
-            write(res)
+            # pass 2: output = x - sigma_c g_c m(t)
+            sg = (s_ * g)[None, :]
+            for a0 in range(0, n, chunk):
+                a1 = min(n, a0 + chunk)
+                x = (raw[a0:a1] if allok else raw[a0:a1, ok]).astype(np.float32)
+                outv = x - sg * m[a0:a1, None]
+                if is_int:
+                    outv = np.floor(outv + rng.random(outv.shape, dtype=np.float32)) if cfg.dither else np.rint(outv)
+                    outv = np.clip(outv, lo, hi)
+                if allok:
+                    write(outv.astype(raw.dtype))
+                else:
+                    res = raw[a0:a1].copy()
+                    res[:, ok] = outv.astype(raw.dtype)
+                    write(res)
             if verbose and (time.time() - last > 30 or c0 + n >= nsamp):
                 last = time.time()
                 print(f"  t={(c0 + n) * ts:8.1f} s ({(c0 + n) / nsamp * 100:5.1f}%): eccesso di rumore a DM 0 "
