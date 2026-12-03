@@ -46,6 +46,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .parallel import block_rng, context, preallocate, run_blocks, write_at
 from .sigproc import Filterbank, pack_bits, write_header
 
 KDM = 4.148808e3
@@ -436,7 +437,121 @@ def _local_level(raw, chans, A, B, L, med, sig, hot, zthr):
     return l + (r - l) * f
 
 
-def run_impulses(path, out, cfg: ImpulseConfig | None = None, verbose=True, report=None, tmax=None) -> dict:
+def _block(c0):
+    """Step 3 on the block starting at c0 (with margins): writes the cleaned central part into the output file
+    and returns the counters, the protected events and the event rows of the block (worker function)."""
+    cx = context()
+    cfg, geo, live, nsamp, nper, margin, lo, hi = (cx[k] for k in ("cfg", "geo", "live", "nsamp", "nper", "margin",
+                                                                  "lo", "hi"))
+    fb = Filterbank(cx["path"])
+    ts = fb.tsamp
+    rng = block_rng(cfg.seed, 3, c0 // nper)
+    stats = dict(events=0, removed=0, protected=0, narrow=0, replaced_samples=0)
+    protected_list, ev_rows = [], []
+    veto_time = 0.0
+    c1 = min(nsamp, c0 + nper)
+    e0, e1 = max(0, c0 - margin), min(nsamp, c1 + margin)
+    raw = fb.read(e0, e1 - e0)
+    med, sig = _robust_sigma(raw[::max(1, raw.shape[0] // 8192)].astype(np.float32))
+    z = np.empty(raw.shape, np.float32)
+    for a0 in range(0, raw.shape[0], CHUNK_SAMPLES):     # cache-sized pieces (same result, faster)
+        z[a0:a0 + CHUNK_SAMPLES] = (raw[a0:a0 + CHUNK_SAMPLES].astype(np.float32) - med) / sig
+    z[:, ~live] = 0
+    X = _series(z, geo)
+    del z
+    det = _detect(X, geo, cfg)
+    evs = _events(det, geo, cfg, c0 - e0, c1 - e0)
+    out_blk = raw[c0 - e0:c1 - e0].copy()
+    tracks = {}
+    # impulsi a banda larga di ogni gruppo (per il veto degli altri eventi dello stesso gruppo)
+    bb = {}
+    for ev in evs:
+        if ev["col"] == 0 or ev["hits"].mean() >= cfg.full_frac:
+            mh = max(2, int(cfg.margin_frac * ev["W"]))
+            bb.setdefault(ev["group"], []).append((ev["a"] - mh, ev["b"] + mh, id(ev)))
+    # rettangolo di ogni evento (boxcar + margine, esteso sui bordi con segnale) e righe "calde"
+    # (coperte da eventi, con qualche campione in piu'), escluse dalla stima del livello locale
+    hot = np.zeros(raw.shape[0], bool)
+    for ev in evs:
+        W = ev["W"]
+        m = max(2, int(cfg.margin_frac * W))
+        full = ev["col"] == 0 or ev["hits"].mean() >= cfg.full_frac or not ev["hits"].any()
+        subs = np.flatnonzero(geo.nlive > 0) if full else np.flatnonzero(ev["hits"] & (geo.nlive > 0))
+        A_, B_ = ev["a"] - m, ev["b"] + m
+        if cfg.grow and subs.size:
+            A_, B_ = _grow(X, subs, A_, B_, max(4 * W, 64), cfg)
+        ev["rect"], ev["full"] = (A_, B_), full
+        pad = 4      # il rettangolo e' gia' esteso sui bordi con segnale
+        hot[max(0, A_ - pad):B_ + pad] = True
+    for ev in evs:
+        stats["events"] += 1
+        tv = time.time()
+        tr = tracks.setdefault(ev["group"], [])
+        if cfg.veto and tr and _on_track(ev, tr, geo, cfg):
+            prot, info = True, dict(reason="traccia")
+        elif cfg.veto:
+            others = sorted((a_, b_) for a_, b_, k_ in bb.get(ev["group"], []) if k_ != id(ev))
+            prot, info = _veto(ev, det, geo, cfg)
+            if prot and others:
+                # gli altri impulsi a banda larga del gruppo devono stare tutti dentro lo sweep della
+                # traccia (pezzi dello stesso burst); altrimenti la traccia potrebbe solo collegare
+                # impulsi diversi di un treno: si ripete il veto con gli altri impulsi azzerati
+                w_ = info["width_dm"]
+                lo_ = info["t0"] - w_ - ev["W"]
+                hi_ = info["t0"] + info["dm"] * geo.delay1.max() + w_ + ev["W"]
+                if not all(lo_ <= a_ and b_ <= hi_ for a_, b_ in others):
+                    excl = (np.array([o_[0] for o_ in others]), np.array([o_[1] for o_ in others]))
+                    prot, info = _veto(ev, det, geo, cfg, excl)
+        else:
+            prot, info = False, {}
+        veto_time += time.time() - tv
+        if info.get("reason") == "stretto":
+            stats["narrow"] += 1
+        if prot:
+            stats["protected"] += 1
+            if "t0" in info:
+                tr.append((info["t0"], info["dm"], info["width_dm"]))
+            rec = dict(t=float((e0 + ev["a"]) * ts), width_s=float(ev["W"] * ts), snr_dm0=float(ev["snr"]))
+            rec.update({k: (v if isinstance(v, str) else float(v)) for k, v in info.items() if k != "t0"})
+            protected_list.append(rec)
+            continue
+        stats["removed"] += 1
+        W = ev["W"]
+        full = ev["full"]
+        A_, B_ = ev["rect"]
+        a = max(c0 - e0, A_) - (c0 - e0)
+        b = min(c1 - e0, B_) - (c0 - e0)
+        if b <= a:
+            continue
+        if full:
+            chans = np.flatnonzero(live)
+        else:
+            chans = np.flatnonzero(live & ev["hits"][geo.sub_of])
+        if chans.size == 0:
+            continue
+        level = med[chans]
+        if cfg.local_level:
+            level = _local_level(raw, chans, a + (c0 - e0), b + (c0 - e0),
+                                 max(int(cfg.flank / ts), int(cfg.flank_w * W), 8), med, sig, hot,
+                                 cfg.level_z)
+        noise = level + sig[chans] * rng.standard_normal((b - a, chans.size)).astype(np.float32)
+        if fb.nbits != 32:
+            noise = np.clip(np.rint(noise), lo, hi)
+        out_blk[a:b][:, chans] = noise.astype(out_blk.dtype)
+        stats["replaced_samples"] += (b - a) * chans.size
+        if len(ev_rows) < 200000:
+            ev_rows.append((float((e0 + ev["a"]) * ts), float(W * ts), int(ev["col"]), float(ev["snr"]),
+                            int(ev["hits"].sum())))
+    off = cx["hdr_len"] + c0 * fb.bytes_per_samp
+    if fb.nbits < 8:
+        write_at(cx["out"], off, pack_bits(out_blk.astype(np.uint8).ravel(), fb.nbits).tobytes())
+    else:
+        write_at(cx["out"], off, out_blk.tobytes())
+    return dict(c1=c1, stats=stats, protected=protected_list, ev_rows=ev_rows, veto_time=veto_time)
+
+
+def run_impulses(path, out, cfg: ImpulseConfig | None = None, verbose=True, report=None, tmax=None,
+                 nproc: int = 1) -> dict:
     cfg = cfg or ImpulseConfig()
     t_start = time.time()
     fb = Filterbank(path)
@@ -454,7 +569,6 @@ def run_impulses(path, out, cfg: ImpulseConfig | None = None, verbose=True, repo
     Wmax = 1 << geo.kmax
     nper = max(4 * Wmax, int(round(cfg.block / ts)))
     margin = geo.sweep_max + 2 * Wmax + 16
-    rng = np.random.default_rng(cfg.seed)
     if verbose:
         print(f"{fb.path}: {nch} canali ({int(live.sum())} attivi), tsamp {ts * 1e6:.3g} us, {nsamp * ts:.1f} s, {fb.nbits} bit")
         print(f"  soglie {cfg.thresholds}, boxcar 1..{Wmax} campioni, {geo.nsub} sottobande, "
@@ -465,115 +579,27 @@ def run_impulses(path, out, cfg: ImpulseConfig | None = None, verbose=True, repo
     t0 = time.time()
     last_print = 0.0
     veto_time = 0.0
-    with open(out, "wb") as fo:
-        fo.write(write_header(items))
-        for c0 in range(0, nsamp, nper):
-            c1 = min(nsamp, c0 + nper)
-            e0, e1 = max(0, c0 - margin), min(nsamp, c1 + margin)
-            raw = fb.read(e0, e1 - e0)
-            med, sig = _robust_sigma(raw[::max(1, raw.shape[0] // 8192)].astype(np.float32))
-            z = np.empty(raw.shape, np.float32)
-            for a0 in range(0, raw.shape[0], CHUNK_SAMPLES):     # cache-sized pieces (same result, faster)
-                z[a0:a0 + CHUNK_SAMPLES] = (raw[a0:a0 + CHUNK_SAMPLES].astype(np.float32) - med) / sig
-            z[:, ~live] = 0
-            X = _series(z, geo)
-            del z
-            det = _detect(X, geo, cfg)
-            evs = _events(det, geo, cfg, c0 - e0, c1 - e0)
-            out_blk = raw[c0 - e0:c1 - e0].copy()
-            tracks = {}
-            # impulsi a banda larga di ogni gruppo (per il veto degli altri eventi dello stesso gruppo)
-            bb = {}
-            for ev in evs:
-                if ev["col"] == 0 or ev["hits"].mean() >= cfg.full_frac:
-                    mh = max(2, int(cfg.margin_frac * ev["W"]))
-                    bb.setdefault(ev["group"], []).append((ev["a"] - mh, ev["b"] + mh, id(ev)))
-            # rettangolo di ogni evento (boxcar + margine, esteso sui bordi con segnale) e righe "calde"
-            # (coperte da eventi, con qualche campione in piu'), escluse dalla stima del livello locale
-            hot = np.zeros(raw.shape[0], bool)
-            for ev in evs:
-                W = ev["W"]
-                m = max(2, int(cfg.margin_frac * W))
-                full = ev["col"] == 0 or ev["hits"].mean() >= cfg.full_frac or not ev["hits"].any()
-                subs = np.flatnonzero(geo.nlive > 0) if full else np.flatnonzero(ev["hits"] & (geo.nlive > 0))
-                A_, B_ = ev["a"] - m, ev["b"] + m
-                if cfg.grow and subs.size:
-                    A_, B_ = _grow(X, subs, A_, B_, max(4 * W, 64), cfg)
-                ev["rect"], ev["full"] = (A_, B_), full
-                pad = 4      # il rettangolo e' gia' esteso sui bordi con segnale
-                hot[max(0, A_ - pad):B_ + pad] = True
-            for ev in evs:
-                stats["events"] += 1
-                tv = time.time()
-                tr = tracks.setdefault(ev["group"], [])
-                if cfg.veto and tr and _on_track(ev, tr, geo, cfg):
-                    prot, info = True, dict(reason="traccia")
-                elif cfg.veto:
-                    others = sorted((a_, b_) for a_, b_, k_ in bb.get(ev["group"], []) if k_ != id(ev))
-                    prot, info = _veto(ev, det, geo, cfg)
-                    if prot and others:
-                        # gli altri impulsi a banda larga del gruppo devono stare tutti dentro lo sweep della
-                        # traccia (pezzi dello stesso burst); altrimenti la traccia potrebbe solo collegare
-                        # impulsi diversi di un treno: si ripete il veto con gli altri impulsi azzerati
-                        w_ = info["width_dm"]
-                        lo_ = info["t0"] - w_ - ev["W"]
-                        hi_ = info["t0"] + info["dm"] * geo.delay1.max() + w_ + ev["W"]
-                        if not all(lo_ <= a_ and b_ <= hi_ for a_, b_ in others):
-                            excl = (np.array([o_[0] for o_ in others]), np.array([o_[1] for o_ in others]))
-                            prot, info = _veto(ev, det, geo, cfg, excl)
-                else:
-                    prot, info = False, {}
-                veto_time += time.time() - tv
-                if info.get("reason") == "stretto":
-                    stats["narrow"] += 1
-                if prot:
-                    stats["protected"] += 1
-                    if "t0" in info:
-                        tr.append((info["t0"], info["dm"], info["width_dm"]))
-                    rec = dict(t=float((e0 + ev["a"]) * ts), width_s=float(ev["W"] * ts), snr_dm0=float(ev["snr"]))
-                    rec.update({k: (v if isinstance(v, str) else float(v)) for k, v in info.items() if k != "t0"})
-                    protected_list.append(rec)
-                    continue
-                stats["removed"] += 1
-                W = ev["W"]
-                full = ev["full"]
-                A_, B_ = ev["rect"]
-                a = max(c0 - e0, A_) - (c0 - e0)
-                b = min(c1 - e0, B_) - (c0 - e0)
-                if b <= a:
-                    continue
-                if full:
-                    chans = np.flatnonzero(live)
-                else:
-                    chans = np.flatnonzero(live & ev["hits"][geo.sub_of])
-                if chans.size == 0:
-                    continue
-                level = med[chans]
-                if cfg.local_level:
-                    level = _local_level(raw, chans, a + (c0 - e0), b + (c0 - e0),
-                                         max(int(cfg.flank / ts), int(cfg.flank_w * W), 8), med, sig, hot,
-                                         cfg.level_z)
-                noise = level + sig[chans] * rng.standard_normal((b - a, chans.size)).astype(np.float32)
-                if fb.nbits != 32:
-                    noise = np.clip(np.rint(noise), lo, hi)
-                out_blk[a:b][:, chans] = noise.astype(out_blk.dtype)
-                stats["replaced_samples"] += (b - a) * chans.size
-                if len(ev_rows) < 200000:
-                    ev_rows.append((float((e0 + ev["a"]) * ts), float(W * ts), int(ev["col"]), float(ev["snr"]),
-                                    int(ev["hits"].sum())))
-            if fb.nbits < 8:
-                fo.write(pack_bits(out_blk.astype(np.uint8).ravel(), fb.nbits).tobytes())
-            else:
-                fo.write(out_blk.tobytes())
-            if verbose and (time.time() - last_print > 30 or c1 >= nsamp):
-                last_print = time.time()
-                print(f"  t={c1 * ts:8.1f} s ({c1 / nsamp * 100:5.1f}%): eventi {stats['events']}, rimossi "
-                      f"{stats['removed']}, protetti {stats['protected']}  ({time.time() - t0:.0f} s, veto "
-                      f"{veto_time:.0f} s)", flush=True)
+    header = write_header(items)
+    preallocate(out, header, nsamp * fb.bytes_per_samp)
+    ctx = dict(cfg=cfg, geo=geo, live=live, nsamp=nsamp, nper=nper, margin=margin, lo=lo, hi=hi, path=fb.path,
+               hdr_len=len(header), out=str(out))
+    for res in run_blocks(_block, range(0, nsamp, nper), nproc, ctx):
+        for k_, v_ in res["stats"].items():
+            stats[k_] += v_
+        protected_list.extend(res["protected"])
+        ev_rows.extend(res["ev_rows"][: max(0, 200000 - len(ev_rows))])
+        veto_time += res["veto_time"]
+        c1 = res["c1"]
+        if verbose and (time.time() - last_print > 30 or c1 >= nsamp):
+            last_print = time.time()
+            print(f"  t={c1 * ts:8.1f} s ({c1 / nsamp * 100:5.1f}%): eventi {stats['events']}, rimossi "
+                  f"{stats['removed']}, protetti {stats['protected']}  ({time.time() - t0:.0f} s, veto "
+                  f"{veto_time:.0f} s)", flush=True)
     frac = stats["replaced_samples"] / max(1, nsamp * int(live.sum()))
     summary = dict(input=str(path), output=str(out), duration_s=nsamp * ts, config=asdict(cfg),
                    n_live_channels=int(live.sum()), **stats, frac_data_replaced=frac,
-                   protected_events=protected_list[:500], veto_time_s=veto_time, runtime_s=time.time() - t_start)
+                   protected_events=protected_list[:500], veto_time_s=veto_time, nproc=int(nproc),
+                   runtime_s=time.time() - t_start)
     rpath = Path(report) if report else Path(str(out) + ".impulses.json")
     rpath.write_text(json.dumps(summary, indent=2, default=lambda o: o.item() if hasattr(o, "item") else str(o)))
     base = str(rpath)[:-5] if str(rpath).endswith(".json") else str(rpath)

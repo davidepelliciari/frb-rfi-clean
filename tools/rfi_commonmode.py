@@ -32,12 +32,14 @@ def main(argv=None):
                    help=f"risoluzione per la stima dei guadagni [s] (default {d.fit_res})")
     p.add_argument("--no-dither", action="store_true", help="arrotondamento deterministico (sconsigliato)")
     p.add_argument("--tmax", type=float, default=None)
+    p.add_argument("--nproc", type=int, default=1,
+                   help="processi in parallelo (default 1; l'output non dipende da questo numero)")
     p.add_argument("-q", "--quiet", action="store_true")
     a = p.parse_args(argv)
     if Path(a.out).resolve() == Path(a.fil).resolve():
         sys.exit("ERRORE: l'output coincide con l'input")
     cfg = CommonModeConfig(mode=a.mode, block=a.block, fit_res=a.fit_res, dither=not a.no_dither)
-    run_commonmode(a.fil, a.out, cfg, verbose=not a.quiet, tmax=a.tmax)
+    run_commonmode(a.fil, a.out, cfg, verbose=not a.quiet, tmax=a.tmax, nproc=a.nproc)
 
 
 if __name__ == "__main__":

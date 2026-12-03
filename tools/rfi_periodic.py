@@ -39,13 +39,15 @@ def main(argv=None):
     p.add_argument("--protect-dm", type=float, default=d.protect_dm, help=f"DM minimo per proteggere una famiglia (default {d.protect_dm})")
     p.add_argument("--segment", type=float, default=d.segment, help=f"durata minima dei tratti di sottrazione [s] (default {d.segment})")
     p.add_argument("--tmax", type=float, default=None)
+    p.add_argument("--nproc", type=int, default=1,
+                   help="processi in parallelo (default 1; l'output non dipende da questo numero)")
     p.add_argument("-q", "--quiet", action="store_true")
     a = p.parse_args(argv)
     if Path(a.out).resolve() == Path(a.fil).resolve():
         sys.exit("ERRORE: l'output coincide con l'input")
     cfg = PeriodicConfig(freqs=a.freq, line_thresh=a.line_thresh, fmin_fund=a.fmin, max_families=a.max_families,
                          iterations=a.iterations, protect=not a.no_protect, protect_dm=a.protect_dm, segment=a.segment)
-    run_periodic(a.fil, a.out, cfg, verbose=not a.quiet, tmax=a.tmax)
+    run_periodic(a.fil, a.out, cfg, verbose=not a.quiet, tmax=a.tmax, nproc=a.nproc)
     return 0
 
 

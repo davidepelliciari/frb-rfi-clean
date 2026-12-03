@@ -112,6 +112,9 @@ def main(argv=None):
     p.add_argument("--keep", action="store_true", help="conserva i file intermedi (in OUTPUT.pipeline/)")
     p.add_argument("--tmax", type=float, default=None, help="elabora solo i primi TMAX secondi (prove)")
     p.add_argument("--force", action="store_true", help="sovrascrive un output esistente")
+    p.add_argument("--nproc", type=int, default=1,
+                   help="processi in parallelo per ogni step (default 1; l'output non dipende da questo numero). "
+                        "Conviene esportare OMP_NUM_THREADS=1")
     a = p.parse_args(argv)
 
     inp = a.input.resolve()
@@ -152,7 +155,7 @@ def main(argv=None):
     version = git_version()
     info = dict(command=" ".join([sys.executable, str(Path(__file__).resolve())] + sys.argv[1:]) if argv is None else argv,
                 started=datetime.now().isoformat(timespec="seconds"), code_version=version, input=str(inp),
-                output=str(out), steps={}, status="in corso")
+                output=str(out), nproc=a.nproc, steps={}, status="in corso")
     print(f"Pipeline di pulizia: {inp}\n  -> {out}\n  step {steps}, codice {version}, diagnostica in {diag}")
     t_all = time.time()
     src = inp
@@ -163,6 +166,8 @@ def main(argv=None):
         last = i == len(steps) - 1
         dst = out if last else tmp / f"{stem}.step{k}.fil"
         cmd = [sys.executable, str(HERE / tool), str(src), str(dst)] + shlex.split(getattr(a, f"step{k}_args"))
+        if a.nproc > 1 and "--nproc" not in cmd:
+            cmd += ["--nproc", str(a.nproc)]
         if a.tmax is not None:
             cmd += ["--tmax", str(a.tmax)]
         log = diag / f"step{k}.log"

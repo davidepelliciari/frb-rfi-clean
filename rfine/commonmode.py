@@ -41,6 +41,7 @@ from pathlib import Path
 import numpy as np
 
 from ._fast import med_mad
+from .parallel import block_rng, context, preallocate, run_blocks, write_at
 from .sigproc import Filterbank, pack_bits, write_header
 
 MAD2SIG = 1.4826
@@ -91,7 +92,128 @@ def _split_excess(d, h, N, r):
     return float(s / np.sqrt((1.0 / h + 1.0 / (N - h)) / r))
 
 
-def run_commonmode(path, out, cfg: CommonModeConfig | None = None, verbose=True, report=None, tmax=None) -> dict:
+def _block_stats(c0):
+    """Mean and robust sigma per channel of the block starting at c0 (worker function)."""
+    cx = context()
+    fb = Filterbank(cx["path"])
+    n = min(cx["nper"], cx["nsamp"] - c0)
+    raw = fb.read(c0, n)
+    if raw.dtype == np.uint8:
+        # exact: integer sums are exact in float64 in any order -> same value as raw.mean(0, dtype=float64)
+        mu = raw.sum(0, dtype=np.int64) / n
+        sub = raw[::max(1, n // 8192)]
+        _, mad = med_mad(sub.astype(np.float32), sub)
+        sig = MAD2SIG * mad
+    else:
+        mu = raw.mean(0, dtype=np.float64)
+        _, sig = _robust(raw[::max(1, n // 8192)].astype(np.float32), 1)
+    return dict(c0=c0, n=n, mu=mu, sig=sig, tc=c0 + n / 2.0)
+
+
+def _block(ib):
+    """Common-mode subtraction for block ib; writes the output block into the output file (worker function).
+    Returns the diagnostics of the block (None if the block is copied unchanged)."""
+    cx = context()
+    cfg, live, r, lo, hi, is_int = cx["cfg"], cx["live"], cx["r"], cx["lo"], cx["hi"], cx["is_int"]
+    st = cx["stats"]
+    fb = Filterbank(cx["path"])
+    cur = st[ib]
+    prev = st[ib - 1] if ib > 0 else None
+    nxt = st[ib + 1] if ib + 1 < len(st) else None
+    c0, n, sig = cur["c0"], cur["n"], cur["sig"]
+    raw = fb.read(c0, n)
+    off = cx["hdr_len"] + c0 * fb.bytes_per_samp
+
+    def write(res):
+        if fb.nbits < 8:
+            write_at(cx["out"], off_w[0], pack_bits(res.astype(np.uint8).ravel(), fb.nbits).tobytes())
+        else:
+            write_at(cx["out"], off_w[0], res.tobytes())
+        off_w[0] += res.shape[0] * fb.bytes_per_samp
+
+    off_w = [off]
+    ok = live & (sig > 0)
+    Nb = int(ok.sum())
+    if Nb < 2 or n < 4 * r:
+        write(raw)
+        return None
+    rng = block_rng(cfg.seed, 4, ib)
+    # each block is processed in chunks of `chunk` samples (a multiple of r), small enough to stay in the
+    # CPU cache: the result is identical to processing the whole block at once (row-wise operations, and
+    # the random numbers of the dithering are drawn in the same order), but much faster
+    chunk = r * max(1, CHUNK_SAMPLES // r)
+    allok = bool(ok.all())
+    mc = cur["mu"][ok]
+    s_ = sig[ok].astype(np.float32)
+    h = Nb // 2
+    k = n // r
+    m = np.empty(n, np.float32)
+    zlo = np.empty(n, np.float32)
+    zhi = np.empty(n, np.float32)
+    Z1 = np.empty((k, Nb), np.float32) if cfg.mode != "zerodm" else None
+    # pass 1: normalised data z (chunk by chunk) -> common mode m, its mean on fit_res, half-band means.
+    # Level of each channel: block mean, linearly interpolated between the centres of the neighbouring
+    # blocks (continuous from one block to the next). With the mean, and not the median, the common
+    # mode has zero mean and the subtraction introduces no offset; with the interpolation, no steps.
+    for a0 in range(0, n, chunk):
+        a1 = min(n, a0 + chunk)
+        x = (raw[a0:a1] if allok else raw[a0:a1, ok]).astype(np.float32)
+        tt = c0 + np.arange(a0, a1) + 0.5
+        mu = np.empty((a1 - a0, Nb), np.float32)
+        left, right = tt < cur["tc"], tt >= cur["tc"]
+        for side, nb in ((left, prev), (right, nxt)):
+            if not side.any():
+                continue
+            if nb is None:
+                mu[side] = mc
+            else:
+                f = ((tt[side] - cur["tc"]) / (nb["tc"] - cur["tc"])).astype(np.float32)[:, None]
+                mu[side] = mc + (nb["mu"][ok] - mc) * f
+        # (not in place: numpy's in-place division can round differently from the out-of-place one)
+        x = (x - mu) / s_
+        m[a0:a1] = x.mean(1)
+        zlo[a0:a1] = x[:, :h].mean(1)
+        zhi[a0:a1] = x[:, h:].mean(1)
+        if Z1 is not None and a0 < k * r:
+            b1 = min(a1, k * r)
+            Z1[a0 // r:b1 // r] = x[: b1 - a0].reshape(-1, r, Nb).mean(1)
+    if cfg.mode == "zerodm":
+        g = np.ones(Nb, np.float32)
+    else:
+        M1 = Z1.mean(1)
+        Z1 = Z1 - Z1.mean(0)
+        M1 = M1 - M1.mean()
+        # modo comune senza il canale stesso: (N M1 - Z1_c) / (N - 1)
+        Mloo = (Nb * M1[:, None] - Z1) / (Nb - 1)
+        g = (Z1 * Mloo).sum(0) / np.maximum((Mloo * Mloo).sum(0), 1e-12)
+        g = np.clip(g, cfg.gain_min, cfg.gain_max).astype(np.float32)
+    # diagnostics; after the subtraction, the means over channels are those of z minus m x mean(g)
+    gall, glo, ghi = g.mean(), g[:h].mean(), g[h:].mean()
+    gfull = np.full(fb.nchans, np.nan, np.float32)
+    gfull[ok] = g
+    diag = dict(t=c0 * fb.tsamp, gains=gfull, ex_before=_excess(m, Nb, r), ex_after=_excess(m - m * gall, Nb, r),
+                sp_before=_split_excess(zlo - zhi, h, Nb, r),
+                sp_after=_split_excess((zlo - m * glo) - (zhi - m * ghi), h, Nb, r))
+    # pass 2: output = x - sigma_c g_c m(t)
+    sg = (s_ * g)[None, :]
+    for a0 in range(0, n, chunk):
+        a1 = min(n, a0 + chunk)
+        x = (raw[a0:a1] if allok else raw[a0:a1, ok]).astype(np.float32)
+        outv = x - sg * m[a0:a1, None]
+        if is_int:
+            outv = np.floor(outv + rng.random(outv.shape, dtype=np.float32)) if cfg.dither else np.rint(outv)
+            outv = np.clip(outv, lo, hi)
+        if allok:
+            write(outv.astype(raw.dtype))
+        else:
+            res = raw[a0:a1].copy()
+            res[:, ok] = outv.astype(raw.dtype)
+            write(res)
+    return diag
+
+
+def run_commonmode(path, out, cfg: CommonModeConfig | None = None, verbose=True, report=None, tmax=None,
+                   nproc: int = 1) -> dict:
     cfg = cfg or CommonModeConfig()
     if cfg.mode not in ("regress", "zerodm"):
         raise ValueError(f"mode sconosciuto: {cfg.mode}")
@@ -109,130 +231,37 @@ def run_commonmode(path, out, cfg: CommonModeConfig | None = None, verbose=True,
     N = int(live.sum())
     if N < 2:
         raise ValueError("servono almeno due canali attivi")
-    rng = np.random.default_rng(cfg.seed)
     if verbose:
-        print(f"{fb.path}: {nch} canali ({N} attivi), tsamp {ts * 1e6:.3g} us, {nsamp * ts:.1f} s; modo comune: {cfg.mode}")
+        print(f"{fb.path}: {nch} canali ({N} attivi), tsamp {ts * 1e6:.3g} us, {nsamp * ts:.1f} s; modo comune: {cfg.mode}"
+              + (f"; {nproc} processi" if nproc > 1 else ""))
     items = [(k, (nsamp if k == "nsamples" else v)) for k, v in fb.items]
+    header = write_header(items)
     gains, ex_before, ex_after, sp_before, sp_after, tblk = [], [], [], [], [], []
     last = 0.0
     starts = list(range(0, nsamp, nper))
-
-    def stats(c0):
-        n = min(nper, nsamp - c0)
-        raw = fb.read(c0, n)
-        if raw.dtype == np.uint8:
-            # exact: integer sums are exact in float64 in any order -> same value as raw.mean(0, dtype=float64)
-            mu = raw.sum(0, dtype=np.int64) / n
-            sub = raw[::max(1, n // 8192)]
-            _, mad = med_mad(sub.astype(np.float32), sub)
-            sig = MAD2SIG * mad
-        else:
-            mu = raw.mean(0, dtype=np.float64)
-            _, sig = _robust(raw[::max(1, n // 8192)].astype(np.float32), 1)
-        return dict(c0=c0, n=n, raw=raw, mu=mu, sig=sig, tc=c0 + n / 2.0)
-
-    def write(res):
-        if fb.nbits < 8:
-            fo.write(pack_bits(res.astype(np.uint8).ravel(), fb.nbits).tobytes())
-        else:
-            fo.write(res.tobytes())
-
-    # each block is processed in chunks of `chunk` samples (a multiple of r), small enough to stay in the
-    # CPU cache: the result is identical to processing the whole block at once (row-wise operations, and
-    # the random numbers of the dithering are drawn in the same order), but much faster
-    chunk = r * max(1, CHUNK_SAMPLES // r)
-    with open(out, "wb") as fo:
-        fo.write(write_header(items))
-        prev, cur = None, stats(starts[0]) if starts else None
-        for ib in range(len(starts)):
-            nxt = stats(starts[ib + 1]) if ib + 1 < len(starts) else None
-            c0, n, raw, sig = cur["c0"], cur["n"], cur["raw"], cur["sig"]
-            ok = live & (sig > 0)
-            Nb = int(ok.sum())
-            if Nb < 2 or n < 4 * r:
-                write(raw)
-                prev, cur = cur, nxt
-                continue
-            allok = bool(ok.all())
-            mc = cur["mu"][ok]
-            s_ = sig[ok].astype(np.float32)
-            h = Nb // 2
-            k = n // r
-            m = np.empty(n, np.float32)
-            zlo = np.empty(n, np.float32)
-            zhi = np.empty(n, np.float32)
-            Z1 = np.empty((k, Nb), np.float32) if cfg.mode != "zerodm" else None
-            # pass 1: normalised data z (chunk by chunk) -> common mode m, its mean on fit_res, half-band means.
-            # Level of each channel: block mean, linearly interpolated between the centres of the neighbouring
-            # blocks (continuous from one block to the next). With the mean, and not the median, the common
-            # mode has zero mean and the subtraction introduces no offset; with the interpolation, no steps.
-            for a0 in range(0, n, chunk):
-                a1 = min(n, a0 + chunk)
-                x = (raw[a0:a1] if allok else raw[a0:a1, ok]).astype(np.float32)
-                tt = c0 + np.arange(a0, a1) + 0.5
-                mu = np.empty((a1 - a0, Nb), np.float32)
-                left, right = tt < cur["tc"], tt >= cur["tc"]
-                for side, nb in ((left, prev), (right, nxt)):
-                    if not side.any():
-                        continue
-                    if nb is None:
-                        mu[side] = mc
-                    else:
-                        f = ((tt[side] - cur["tc"]) / (nb["tc"] - cur["tc"])).astype(np.float32)[:, None]
-                        mu[side] = mc + (nb["mu"][ok] - mc) * f
-                # (not in place: numpy's in-place division can round differently from the out-of-place one)
-                x = (x - mu) / s_
-                m[a0:a1] = x.mean(1)
-                zlo[a0:a1] = x[:, :h].mean(1)
-                zhi[a0:a1] = x[:, h:].mean(1)
-                if Z1 is not None and a0 < k * r:
-                    b1 = min(a1, k * r)
-                    Z1[a0 // r:b1 // r] = x[: b1 - a0].reshape(-1, r, Nb).mean(1)
-            if cfg.mode == "zerodm":
-                g = np.ones(Nb, np.float32)
-            else:
-                M1 = Z1.mean(1)
-                Z1 = Z1 - Z1.mean(0)
-                M1 = M1 - M1.mean()
-                # modo comune senza il canale stesso: (N M1 - Z1_c) / (N - 1)
-                Mloo = (Nb * M1[:, None] - Z1) / (Nb - 1)
-                g = (Z1 * Mloo).sum(0) / np.maximum((Mloo * Mloo).sum(0), 1e-12)
-                g = np.clip(g, cfg.gain_min, cfg.gain_max).astype(np.float32)
-            # diagnostics; after the subtraction, the means over channels are those of z minus m x mean(g)
-            gall, glo, ghi = g.mean(), g[:h].mean(), g[h:].mean()
-            ex_before.append(_excess(m, Nb, r))
-            ex_after.append(_excess(m - m * gall, Nb, r))
-            sp_before.append(_split_excess(zlo - zhi, h, Nb, r))
-            sp_after.append(_split_excess((zlo - m * glo) - (zhi - m * ghi), h, Nb, r))
-            gfull = np.full(nch, np.nan, np.float32)
-            gfull[ok] = g
-            gains.append(gfull)
-            tblk.append(c0 * ts)
-            # pass 2: output = x - sigma_c g_c m(t)
-            sg = (s_ * g)[None, :]
-            for a0 in range(0, n, chunk):
-                a1 = min(n, a0 + chunk)
-                x = (raw[a0:a1] if allok else raw[a0:a1, ok]).astype(np.float32)
-                outv = x - sg * m[a0:a1, None]
-                if is_int:
-                    outv = np.floor(outv + rng.random(outv.shape, dtype=np.float32)) if cfg.dither else np.rint(outv)
-                    outv = np.clip(outv, lo, hi)
-                if allok:
-                    write(outv.astype(raw.dtype))
-                else:
-                    res = raw[a0:a1].copy()
-                    res[:, ok] = outv.astype(raw.dtype)
-                    write(res)
-            if verbose and (time.time() - last > 30 or c0 + n >= nsamp):
-                last = time.time()
-                print(f"  t={(c0 + n) * ts:8.1f} s ({(c0 + n) / nsamp * 100:5.1f}%): eccesso di rumore a DM 0 "
-                      f"(scala {cfg.fit_res * 1e3:g} ms) {ex_before[-1]:.2f} -> {ex_after[-1]:.2f}  "
-                      f"({time.time() - t_start:.0f} s)", flush=True)
-            prev, cur = cur, nxt
+    ctx = dict(path=fb.path, nper=nper, nsamp=nsamp)
+    stats = list(run_blocks(_block_stats, starts, nproc, ctx))
+    preallocate(out, header, nsamp * fb.bytes_per_samp)
+    ctx.update(cfg=cfg, live=live, r=r, lo=lo, hi=hi, is_int=is_int, stats=stats, hdr_len=len(header), out=str(out))
+    for ib, d in enumerate(run_blocks(_block, range(len(starts)), nproc, ctx)):
+        if d is None:
+            continue
+        gains.append(d["gains"])
+        tblk.append(d["t"])
+        ex_before.append(d["ex_before"])
+        ex_after.append(d["ex_after"])
+        sp_before.append(d["sp_before"])
+        sp_after.append(d["sp_after"])
+        c1 = stats[ib]["c0"] + stats[ib]["n"]
+        if verbose and (time.time() - last > 30 or c1 >= nsamp):
+            last = time.time()
+            print(f"  t={c1 * ts:8.1f} s ({c1 / nsamp * 100:5.1f}%): eccesso di rumore a DM 0 "
+                  f"(scala {cfg.fit_res * 1e3:g} ms) {ex_before[-1]:.2f} -> {ex_after[-1]:.2f}  "
+                  f"({time.time() - t_start:.0f} s)", flush=True)
     G = np.array(gains) if gains else np.zeros((0, nch))
     eb, ea = np.array(ex_before), np.array(ex_after)
     sb, sa = np.array(sp_before), np.array(sp_after)
-    summary = dict(input=str(path), output=str(out), duration_s=nsamp * ts, config=asdict(cfg),
+    summary = dict(input=str(path), output=str(out), duration_s=nsamp * ts, config=asdict(cfg), nproc=int(nproc),
                    n_live_channels=N, n_blocks=len(gains),
                    zerodm_excess_before_median=float(np.nanmedian(eb)) if eb.size else None,
                    zerodm_excess_after_median=float(np.nanmedian(ea)) if ea.size else None,

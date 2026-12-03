@@ -27,7 +27,7 @@ python3 tools/rfi_pipeline.py input.fil cleaned/           # output: cleaned/inp
 The output has the same header and bit depth as the input and can be searched as usual (e.g. Heimdall + FETCH).
 Diagnostics are written to `cleaned/input.fil.pipeline/`. Useful options: `--tmax 60` (first 60 s only),
 `--keep` (keep the intermediate files), `--steps 1 2 3` (run only some steps), `--stepN-args="..."` (options
-for a single step).
+for a single step), `--nproc 16` (16 processes, same output; set `OMP_NUM_THREADS=1`).
 
 The single steps (`tools/rfi_clean.py`, `rfi_periodic.py`, `rfi_impulses.py`, `rfi_commonmode.py`), the RFI
 survey (`tools/rfi_survey.py`), the plotting tools and the completeness-campaign framework (`injection/`) are

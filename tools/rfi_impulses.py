@@ -32,13 +32,15 @@ def main(argv=None):
     p.add_argument("--dm-max", type=float, default=d.dm_max)
     p.add_argument("--protect-ratio", type=float, default=d.protect_ratio)
     p.add_argument("--tmax", type=float, default=None)
+    p.add_argument("--nproc", type=int, default=1,
+                   help="processi in parallelo (default 1; l'output non dipende da questo numero)")
     p.add_argument("-q", "--quiet", action="store_true")
     a = p.parse_args(argv)
     if Path(a.out).resolve() == Path(a.fil).resolve():
         sys.exit("ERRORE: l'output coincide con l'input")
     cfg = ImpulseConfig(thresholds=a.thresholds, max_width=a.max_width, nsub=a.nsub, veto=not a.no_veto,
                         dm_min=a.dm_min, dm_max=a.dm_max, protect_ratio=a.protect_ratio)
-    run_impulses(a.fil, a.out, cfg, verbose=not a.quiet, tmax=a.tmax)
+    run_impulses(a.fil, a.out, cfg, verbose=not a.quiet, tmax=a.tmax, nproc=a.nproc)
     return 0
 
 

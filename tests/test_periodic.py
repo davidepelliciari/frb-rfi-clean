@@ -62,7 +62,12 @@ def test_lines_removed_and_frbs_kept(tmp_path):
     for f in (50, 100, 150):
         assert _line_ratio(dm, f) > 1000
         assert _line_ratio(do, f) < 50
-    assert summ["n_lines_before"] >= 3 and summ["n_lines_after"] == 0
+    # no residual harmonic of the injected family (lines just above threshold, ~8x the continuum, can appear
+    # elsewhere by chance depending on the random numbers of the dithering)
+    assert summ["n_lines_before"] >= 3
+    for ln in summ["lines_after"]:
+        k = ln["freq_hz"] / 50.0003
+        assert abs(k - round(k)) * 50.0003 > 1.0, ln
     for t0, dm_, w in ((5.0, 100, 0.002), (12.0, 30, 0.02)):
         W = max(1, int(w / TS))
         a = measure_snr(dr, fr, t0, dm_, W)

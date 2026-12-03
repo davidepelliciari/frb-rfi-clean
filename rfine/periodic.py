@@ -40,6 +40,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .parallel import block_rng, context, preallocate, run_blocks, write_at
 from .sigproc import Filterbank, pack_bits, write_header
 from .spectrum import continuum, find_lines
 
@@ -100,16 +101,15 @@ class _Spectrum:
         self.npend = 0
 
     def _block(self, s0, raw):
-        n = raw.shape[0]
-        xf = raw.astype(np.float32)
-        self.full[s0:s0 + n] = xf.sum(1)
-        q = xf @ self.Mq
-        m = (n // 4)
-        if m and s0 % 4 == 0:
-            self.quart[s0 // 4:s0 // 4 + m] = q[: m * 4].reshape(m, 4, 4).sum(1)
-        if n == self.L:
-            y = (self.full[s0:s0 + n] - self.full[s0:s0 + n].mean()) * self.win
-            self.psd += np.abs(np.fft.rfft(y)) ** 2
+        self.add(s0, *_spec_parts(raw, s0, self.Mq, self.win, self.L))
+
+    def add(self, s0, full, quart, p):
+        """Adds the parts of the block starting at s0 (blocks must be added in order)."""
+        self.full[s0:s0 + full.size] = full
+        if quart is not None:
+            self.quart[s0 // 4:s0 // 4 + quart.shape[0]] = quart
+        if p is not None:
+            self.psd += p
             self.nps += 1
 
     def feed(self, raw):
@@ -143,13 +143,41 @@ class _Spectrum:
         return dict(fb=self.fb, ts=ts, nsamp=self.nsamp, full=self.full, quart=self.quart, qfreq=self.qfreq, f=f, psd=psd)
 
 
-def analyze(path, cfg: PeriodicConfig, verbose=True, tmax=None):
+def _spec_parts(raw, s0, Mq, win, L):
+    """Full-band series, quarter-band series (summed by 4) and power spectrum of one block of L samples."""
+    n = raw.shape[0]
+    xf = raw.astype(np.float32)
+    full = xf.sum(1)
+    q = xf @ Mq
+    m = (n // 4)
+    quart = q[: m * 4].reshape(m, 4, 4).sum(1) if (m and s0 % 4 == 0) else None
+    p = None
+    if n == L:
+        y = (full - full.mean()) * win
+        p = np.abs(np.fft.rfft(y)) ** 2
+    return full, quart, p
+
+
+def _spec_worker(s0):
+    cx = context()
+    fb = Filterbank(cx["path"])
+    raw = fb.read(s0, min(cx["L"], cx["nsamp"] - s0))
+    return s0, _spec_parts(raw, s0, cx["Mq"], cx["win"], cx["L"])
+
+
+def analyze(path, cfg: PeriodicConfig, verbose=True, tmax=None, nproc: int = 1):
     fb = Filterbank(path)
     nsamp = fb.nsamp if tmax is None else min(fb.nsamp, int(tmax / fb.tsamp))
     sp = _Spectrum(fb, cfg, nsamp)
     t0 = time.time()
-    for _, raw in fb.blocks(sp.L, 0, nsamp):
-        sp.feed(raw)
+    if nproc > 1:
+        ctx = dict(path=fb.path, L=sp.L, nsamp=nsamp, Mq=sp.Mq, win=sp.win)
+        for s0, parts in run_blocks(_spec_worker, range(0, nsamp, sp.L), nproc, ctx):
+            sp.add(s0, *parts)
+        sp.pos = nsamp
+    else:
+        for _, raw in fb.blocks(sp.L, 0, nsamp):
+            sp.feed(raw)
     an = sp.result()
     if verbose:
         print(f"  analisi: {nsamp * fb.tsamp:.1f} s, spettro fino a {an['f'][-1]:.0f} Hz (risoluzione {an['f'][1]:.3f} Hz), "
@@ -417,8 +445,25 @@ def _subtract_segment(raw, s0, ts, fams, cfg, rng, lo, hi, dtype, nbits):
     return out, (float(np.median(removed_var)) if removed_var else 0.0)
 
 
-def subtract(path, out, fams, cfg: PeriodicConfig, verbose=True, tmax=None, spectrum=False):
-    """Con spectrum=True restituisce anche l'analisi (come analyze) dell'output, calcolata mentre lo si scrive."""
+def _seg_worker(s0):
+    """Subtraction on the segment starting at s0; writes it into the output file (worker function)."""
+    cx = context()
+    fb = Filterbank(cx["path"])
+    n = min(cx["nseg"], cx["nsamp"] - s0)
+    raw = fb.read(s0, n)
+    rng = block_rng(cx["cfg"].seed, 2, s0 // cx["nseg"])
+    y, vr = _subtract_segment(raw, s0, fb.tsamp, cx["fams"], cx["cfg"], rng, cx["lo"], cx["hi"], fb.dtype, fb.nbits)
+    off = cx["hdr_len"] + s0 * fb.bytes_per_samp
+    if fb.nbits < 8:
+        write_at(cx["out"], off, pack_bits(y.astype(np.uint8).ravel(), fb.nbits).tobytes())
+    else:
+        write_at(cx["out"], off, y.tobytes())
+    return s0, vr, (y if cx["return_y"] else None)
+
+
+def subtract(path, out, fams, cfg: PeriodicConfig, verbose=True, tmax=None, spectrum=False, nproc: int = 1):
+    """Con spectrum=True restituisce anche l'analisi (come analyze) dell'output: calcolata mentre lo si scrive
+    con un solo processo, rileggendo l'output in parallelo con piu' processi (stesso risultato)."""
     fb = Filterbank(path)
     ts = fb.tsamp
     nsamp = fb.nsamp if tmax is None else min(fb.nsamp, int(tmax / ts))
@@ -428,29 +473,24 @@ def subtract(path, out, fams, cfg: PeriodicConfig, verbose=True, tmax=None, spec
         lo, hi = (-128, 127) if fb.dtype == np.int8 else (0, 2 ** fb.nbits - 1)
     Pmax = max(1.0 / f["f_use"] for f in fams)
     nseg = int(round(max(cfg.segment, cfg.min_cycles * Pmax) / ts))
-    rng = np.random.default_rng(cfg.seed)
     items = [(k, (nsamp if k == "nsamples" else v)) for k, v in fb.items]
     seg_info = []
     t0 = time.time()
-    sp = _Spectrum(fb, cfg, nsamp) if spectrum else None
-    with open(out, "wb") as fo:
-        fo.write(write_header(items))
-        for s0 in range(0, nsamp, nseg):
-            n = min(nseg, nsamp - s0)
-            raw = fb.read(s0, n)
-            y, vr = _subtract_segment(raw, s0, ts, fams, cfg, rng, lo, hi, fb.dtype, fb.nbits)
-            if sp is not None:
-                sp.feed(y)
-            if fb.nbits < 8:
-                fo.write(pack_bits(y.astype(np.uint8).ravel(), fb.nbits).tobytes())
-            else:
-                fo.write(y.tobytes())
-            seg_info.append(dict(t0=float(s0 * ts), frac_var_removed_median=vr))
-            if verbose:
-                print(f"  sottrazione: t={s0 * ts:8.1f} s, varianza per canale rimossa {vr * 100:.3f}%  "
-                      f"({time.time() - t0:.0f} s)", flush=True)
-    if sp is not None:
-        an = sp.result()
+    stream = spectrum and nproc <= 1
+    sp = _Spectrum(fb, cfg, nsamp) if stream else None
+    header = write_header(items)
+    preallocate(out, header, nsamp * fb.bytes_per_samp)
+    ctx = dict(path=fb.path, nseg=nseg, nsamp=nsamp, fams=fams, cfg=cfg, lo=lo, hi=hi, hdr_len=len(header),
+               out=str(out), return_y=stream)
+    for s0, vr, y in run_blocks(_seg_worker, range(0, nsamp, nseg), nproc, ctx):
+        if sp is not None:
+            sp.feed(y)
+        seg_info.append(dict(t0=float(s0 * ts), frac_var_removed_median=vr))
+        if verbose:
+            print(f"  sottrazione: t={s0 * ts:8.1f} s, varianza per canale rimossa {vr * 100:.3f}%  "
+                  f"({time.time() - t0:.0f} s)", flush=True)
+    if spectrum:
+        an = sp.result() if sp is not None else analyze(out, cfg, False, tmax, nproc)
         an["fb"] = Filterbank(out)
         return seg_info, an
     return seg_info
@@ -547,7 +587,8 @@ def _top_lines(lines, n=30):
     return [dict(freq_hz=x["freq_hz"], ratio=x["ratio"]) for x in sorted(lines, key=lambda x: -x["ratio"])[:n]]
 
 
-def run_periodic(path, out, cfg: PeriodicConfig | None = None, verbose=True, report=None, tmax=None) -> dict:
+def run_periodic(path, out, cfg: PeriodicConfig | None = None, verbose=True, report=None, tmax=None,
+                 nproc: int = 1) -> dict:
     cfg = cfg or PeriodicConfig()
     t_start = time.time()
     out = Path(out)
@@ -555,7 +596,7 @@ def run_periodic(path, out, cfg: PeriodicConfig | None = None, verbose=True, rep
         fb = Filterbank(path)
         print(f"{fb.path}: {fb.nchans} canali, tsamp {fb.tsamp * 1e6:.3g} us, {fb.duration:.1f} s, {fb.nbits} bit")
         print("Analisi dello spettro e delle famiglie di righe")
-    an0 = analyze(path, cfg, verbose, tmax)
+    an0 = analyze(path, cfg, verbose, tmax, nproc)
     lines0, fams = _families_for(an0, cfg, verbose, manual=cfg.freqs)
     an0 = dict(f=an0["f"], psd=an0["psd"])          # libera le serie temporali (memoria)
     history = []
@@ -585,7 +626,7 @@ def run_periodic(path, out, cfg: PeriodicConfig | None = None, verbose=True, rep
         if verbose:
             print(f"Sottrazione (iterazione {it}): {len(todo)} famiglie")
         tmp = out if src == Path(path) else out.with_name(out.name + ".tmp")
-        seg, an = subtract(src, tmp, todo, cfg, verbose, tmax, spectrum=True)
+        seg, an = subtract(src, tmp, todo, cfg, verbose, tmax, spectrum=True, nproc=nproc)
         an_out = dict(f=an["f"], psd=an["psd"])       # spectrum of the new output, computed while writing it
         if tmp != out:
             os.replace(tmp, out)
@@ -603,7 +644,7 @@ def run_periodic(path, out, cfg: PeriodicConfig | None = None, verbose=True, rep
     elif an_out is not None:
         an1 = an_out                                  # the output has not changed since it was last analysed
     else:
-        an1 = analyze(out, cfg, False, tmax)
+        an1 = analyze(out, cfg, False, tmax, nproc)
     lines1 = find_lines(an1["f"], an1["psd"], thresh=cfg.line_thresh, fmin=cfg.fmin_fund, nmax=cfg.nlines)
     rpath = Path(report) if report else Path(str(out) + ".periodic.json")
     base = str(rpath)[:-5] if str(rpath).endswith(".json") else str(rpath)
@@ -614,7 +655,7 @@ def run_periodic(path, out, cfg: PeriodicConfig | None = None, verbose=True, rep
                       f"{Path(path).name}: serie a DM 0 prima e dopo lo step 2")
     except ImportError:
         pass
-    summary = dict(input=str(path), output=str(out), config=asdict(cfg),
+    summary = dict(input=str(path), output=str(out), config=asdict(cfg), nproc=int(nproc),
                    n_lines_before=len(lines0), n_lines_after=len(lines1),
                    lines_before=_top_lines(lines0), lines_after=_top_lines(lines1),
                    families=[{k: v for k, v in f.items()} for f in all_fams],

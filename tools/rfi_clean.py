@@ -42,6 +42,8 @@ def main(argv=None):
     p.add_argument("--row-frac", type=float, default=d.row_frac, help=f"frazione di canali per sostituire l'intervallo (default {d.row_frac})")
     p.add_argument("--sample-clip", type=float, default=None, help="sostituisce i campioni con |z| oltre questa soglia (default: no)")
     p.add_argument("--tmax", type=float, default=None, help="elabora solo i primi TMAX secondi")
+    p.add_argument("--nproc", type=int, default=1,
+                   help="processi in parallelo (default 1; l'output non dipende da questo numero)")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("-q", "--quiet", action="store_true")
     a = p.parse_args(argv)
@@ -53,7 +55,7 @@ def main(argv=None):
     cfg = CleanConfig(stat_window=a.stat_window, norm_span=a.norm_span, auto_mask=not a.no_auto_mask,
                       chan_z=a.chan_z, mask_passes=a.mask_passes, mask_pct=a.mask_pct, mask_chans=chans, cell=a.cell, cell_sigma=a.cell_sigma,
                       row_frac=a.row_frac, sample_clip=a.sample_clip, seed=a.seed)
-    run_clean(a.fil, a.out, cfg, verbose=not a.quiet, tmax=a.tmax)
+    run_clean(a.fil, a.out, cfg, verbose=not a.quiet, tmax=a.tmax, nproc=a.nproc)
     return 0
 
 

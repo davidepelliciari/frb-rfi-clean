@@ -131,3 +131,23 @@ python3 tools/make_noise_fil.py --like obs.fil --out noise.fil --duration 300 --
 Writes Gaussian noise with the header of an existing file; with `--bandpass-from-data` the mean and σ
 of every channel are taken (median, MAD) from 8192 samples of that file. Used as the RFI-free reference
 of completeness campaigns.
+
+## `fil_decimate.py` — compact dynamic spectra
+
+```bash
+python3 tools/fil_decimate.py obs.fil obs_4ms.npz --factor 250 --start 0 --duration 300
+```
+
+Averages the dynamic spectrum in time (here 250 samples) and saves it as a compact `.npz` (float16 values
+minus the per-channel median, plus the median, the frequencies and the sampling). Useful to move long
+observations to another machine for offline diagnostics.
+
+## `scaling_test.sh` — parallel scaling
+
+```bash
+bash tools/scaling_test.sh obs.fil /scratch/scaling 1 2 4 8 16 32
+```
+
+Runs the whole pipeline with each number of processes, writes the run time of every step to
+`scaling.csv` and checks that every output is identical to the first one (only that one is kept). A first,
+untimed run fills the page cache. Use an otherwise idle machine.

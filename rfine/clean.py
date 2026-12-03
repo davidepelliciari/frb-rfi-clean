@@ -36,6 +36,7 @@ from pathlib import Path
 import numpy as np
 from scipy.ndimage import median_filter
 
+from .parallel import block_rng, context, preallocate, run_blocks, write_at
 from .sigproc import Filterbank, pack_bits, write_header
 from ._fast import med_mad as _med_mad
 from .survey import flag_channels, group_ranges
@@ -138,7 +139,23 @@ def _clipped_stats(x: np.ndarray, clip: float, xi=None):
     return m, sd, kurt, outf
 
 
-def detect_changepoints(fb: Filterbank, cfg: CleanConfig, verbose=True) -> np.ndarray:
+def _cp_series(s0):
+    """Sub-band series of the read block starting at s0, averaged on r samples (worker function)."""
+    cx = context()
+    fb = Filterbank(cx["path"])
+    r, M = cx["r"], cx["M"]
+    raw = fb.read(s0, cx["nper"])
+    m = raw.shape[0] // r
+    if fb.nbits <= 8:
+        # sums of <= 8-bit integers are exact in float32 in any order: same values as below, computed 10-30x
+        # faster (first the sum over the r samples of each bin, as integers, then over the channels)
+        R_ = raw[: m * r].reshape(m, r, fb.nchans).sum(1, dtype=np.int32)
+        return (R_.astype(np.float32) @ M) / np.float32(r)
+    S = raw.astype(np.float32) @ M
+    return S[: m * r].reshape(m, r, M.shape[1]).mean(1)
+
+
+def detect_changepoints(fb: Filterbank, cfg: CleanConfig, verbose=True, nproc: int = 1) -> np.ndarray:
     """
     Salti di livello simultanei in piu' canali (salti di guadagno), con risoluzione cp_res.
 
@@ -158,18 +175,8 @@ def detect_changepoints(fb: Filterbank, cfg: CleanConfig, verbose=True) -> np.nd
     for j in range(nsub):
         M[edges[j]:edges[j + 1], j] = 1
     nper = max(r, (2 ** 26 // max(1, fb.bytes_per_samp)) // r * r)
-    series = []
-    exact_int = fb.nbits <= 8          # sums of <= 8-bit integers are exact in float32 in any order
-    for s0, raw in fb.blocks(nper):
-        m = raw.shape[0] // r
-        if exact_int:
-            # same values as below (all partial sums are exact integers), computed 10-30x faster: first the
-            # sum over the r samples of each bin (integers), then over the channels of each sub-band
-            R_ = raw[: m * r].reshape(m, r, fb.nchans).sum(1, dtype=np.int32)
-            series.append((R_.astype(np.float32) @ M) / np.float32(r))
-            continue
-        S = raw.astype(np.float32) @ M
-        series.append(S[: m * r].reshape(m, r, nsub).mean(1))
+    ctx = dict(path=fb.path, nper=nper, r=r, M=M)
+    series = list(run_blocks(_cp_series, range(0, fb.nsamp, nper), nproc, ctx))
     X = np.concatenate(series).astype(np.float64)
     n = X.shape[0]
     if n < 4 * L:
@@ -208,7 +215,29 @@ def detect_changepoints(fb: Filterbank, cfg: CleanConfig, verbose=True) -> np.nd
     return cps
 
 
-def compute_stats(fb: Filterbank, cfg: CleanConfig, changepoints=None, verbose=True):
+def _stats_group(g):
+    """Statistics of the windows w..w1-1 (read together) and mask moments of the read (worker function)."""
+    cx = context()
+    cfg, wins = cx["cfg"], cx["wins"]
+    w, w1 = g
+    fb = Filterbank(cx["path"])
+    r0 = wins[w, 0]
+    raw = fb.read(r0, wins[w1 - 1, 1] - r0)
+    blk = dict(std=[], kurt=[], outfrac=[])
+    nbm = max(64, int(round(cfg.mask_block / fb.tsamp)))
+    for a0 in range(0, raw.shape[0], nbm):
+        _block_moments(raw[a0:a0 + nbm:cfg.mask_stride], blk)
+    out = []
+    for k in range(w, w1):
+        a, b = wins[k] - r0
+        step = max(1, (b - a) // cfg.stat_nmax) if cfg.stat_nmax else cfg.stat_step
+        xi = raw[a:b:step]
+        x = xi.astype(np.float32)
+        out.append(None if x.shape[0] < 4 else _clipped_stats(x, cfg.clip_sigma, xi))
+    return dict(blk=blk, stats=out)
+
+
+def compute_stats(fb: Filterbank, cfg: CleanConfig, changepoints=None, verbose=True, nproc: int = 1):
     """
     Statistiche per canale su finestre di durata stat_window che non attraversano i salti di livello.
     Le finestre di ogni segmento (tra due salti) sono filtrate con la mediana mobile solo all'interno
@@ -237,6 +266,8 @@ def compute_stats(fb: Filterbank, cfg: CleanConfig, changepoints=None, verbose=T
     t0 = time.time()
     blk = dict(std=[], kurt=[], outfrac=[])     # statistiche per blocco di lettura (~4 s), per la maschera
     per_read = max(wlen, 2 ** 26 // max(1, fb.bytes_per_samp))
+    # groups of consecutive windows read together (the same grouping for any number of processes)
+    groups = []
     w = 0
     while w < nwin:
         r0 = wins[w, 0]
@@ -244,23 +275,22 @@ def compute_stats(fb: Filterbank, cfg: CleanConfig, changepoints=None, verbose=T
         while w1 < nwin and wins[w1, 1] - r0 <= per_read:
             w1 += 1
         w1 = max(w1, w + 1)
-        raw = fb.read(r0, wins[w1 - 1, 1] - r0)
-        nbm = max(64, int(round(cfg.mask_block / ts)))
-        for a0 in range(0, raw.shape[0], nbm):
-            _block_moments(raw[a0:a0 + nbm:cfg.mask_stride], blk)
-        for k in range(w, w1):
-            a, b = wins[k] - r0
-            step = max(1, (b - a) // cfg.stat_nmax) if cfg.stat_nmax else cfg.stat_step
-            xi = raw[a:b:step]
-            x = xi.astype(np.float32)
-            if x.shape[0] < 4:
+        groups.append((w, w1))
+        w = w1
+    ctx = dict(path=fb.path, cfg=cfg, wins=wins)
+    last = 0.0
+    for (w, w1), res in zip(groups, run_blocks(_stats_group, groups, nproc, ctx)):
+        for key in ("std", "kurt", "outfrac"):
+            blk[key].extend(res["blk"][key])
+        for k, st in zip(range(w, w1), res["stats"]):
+            if st is None:                      # too few samples: the previous window's level and noise
                 if k > 0:
                     loc[k], sca[k] = loc[k - 1], sca[k - 1]
                 continue
-            loc[k], sca[k], kur[k], ouf[k] = _clipped_stats(x, cfg.clip_sigma, xi)
-        if verbose:
+            loc[k], sca[k], kur[k], ouf[k] = st
+        if verbose and (time.time() - last > 10 or w1 == nwin):
+            last = time.time()
             print(f"  statistiche: {w1 / nwin * 100:5.1f}%  ({time.time() - t0:.0f} s)", flush=True)
-        w = w1
     # mediana mobile dentro ogni segmento
     if cfg.norm_span > 1:
         for si in np.unique(segs):
@@ -528,18 +558,105 @@ class _DispersionVeto:
         return out
 
 
+def _clean_block(c0):
+    """Third pass of step 1 on the chunk starting at c0: writes the cleaned chunk into the output file and
+    returns its counters (worker function)."""
+    cx = context()
+    cfg, stats, scale, live, veto = cx["cfg"], cx["stats"], cx["scale"], cx["live"], cx["veto"]
+    nsamp, nper, margin, ncell, K = cx["nsamp"], cx["nper"], cx["margin"], cx["ncell"], cx["K"]
+    mean_o, sig_o, lo, hi = cx["mean_o"], cx["sig_o"], cx["lo"], cx["hi"]
+    fb = Filterbank(cx["path"])
+    ts = fb.tsamp
+    rng = block_rng(cfg.seed, 1, c0 // nper)
+    n_cells = n_cells_flag = n_rows = n_rows_flag = n_clip = n_sat = 0
+    flag_time, protected = [], []
+    v_n0, v_t0 = (veto.n_checked, veto.time_s) if veto is not None else (0, 0.0)
+    parts = []
+    _w = parts.append
+
+    c1 = min(nsamp, c0 + nper)
+    e0, e1 = max(0, c0 - margin), min(nsamp, c1 + margin)
+    raw_e = fb.read(e0, e1 - e0)
+    z_e = _normalize(raw_e, stats, stats["loc"], scale, e0, K)
+    z_e[:, ~live] = 0
+    off = c0 - e0
+    n = c1 - c0
+    z = z_e[off:off + n]                            # vista sul blocco centrale
+    s0 = c0
+    # celle tempo x canale
+    m = n // ncell
+    if m > 0:
+        zc = z[: m * ncell].reshape(m, ncell, -1)
+        # varianza dalle differenze tra campioni consecutivi: insensibile ai segnali lisci
+        # (un FRB piu' largo di pochi campioni), sensibile al rumore aggiunto dall'RFI
+        v = np.empty((m, zc.shape[2]), np.float32)  # (m, nchan), ~1 per rumore bianco
+        cstep = max(1, CHUNK_SAMPLES // ncell)
+        for j in range(0, m, cstep):                # cache-sized pieces (same result, faster)
+            dz = np.diff(zc[j:j + cstep], axis=1)
+            v[j:j + cstep] = 0.5 * (dz * dz).mean(1)
+        vl = v[:, live]
+        med = np.median(vl)
+        sv = MAD2SIG * np.median(np.abs(vl - med))
+        sv = sv if sv > 0 else (vl.std() or 1.0)
+        bad = (v > med + cfg.cell_sigma * sv) & live[None, :]
+        # eventi che coinvolgono molti canali: un FRB brillante e' disperso, l'RFI no
+        if veto is not None:
+            for keep, info in veto.check(z_e, off, bad, ncell, v):
+                for c, ra, rb in keep:
+                    bad[ra:rb, c] = False
+                info["t"] = float((c0 + info.pop("t_top_s")) * ts)
+                protected.append(info)
+        rows = bad[:, live].mean(1) > cfg.row_frac
+        bad[rows] = live[None, :]
+        nb = int(bad.sum())
+        if nb:
+            ii, cc = np.nonzero(bad)
+            zc[ii, :, cc] = rng.standard_normal((nb, ncell)).astype(np.float32)
+        n_cells += int(live.sum()) * m
+        n_cells_flag += nb
+        n_rows += m
+        n_rows_flag += int(rows.sum())
+        flag_time.append((s0 * ts, nb / max(1, int(live.sum()) * m)))
+    if cfg.sample_clip:
+        for a0 in range(0, n, CHUNK_SAMPLES):   # same random numbers, in the same order
+            zz = z[a0:a0 + CHUNK_SAMPLES]
+            big = np.abs(zz) > cfg.sample_clip
+            big[:, ~live] = False
+            k = int(big.sum())
+            if k:
+                zz[big] = rng.standard_normal(k).astype(np.float32)
+            n_clip += k
+    for a0 in range(0, n, CHUNK_SAMPLES):       # cache-sized pieces (same result, faster)
+        y = z[a0:a0 + CHUNK_SAMPLES] * sig_o + mean_o
+        if fb.nbits != 32:
+            y = np.rint(y)
+            n_sat += int(((y < lo) | (y > hi)).sum())
+            y = np.clip(y, lo, hi)
+            if fb.nbits < 8:
+                _w(pack_bits(y.astype(np.uint8).ravel(), fb.nbits).tobytes())
+            else:
+                _w(y.astype(fb.dtype).tobytes())
+        else:
+            _w(y.astype(np.float32).tobytes())
+    write_at(cx["out"], cx["hdr_len"] + c0 * fb.bytes_per_samp, b"".join(parts))
+    return dict(c1=c1, n_cells=n_cells, n_cells_flag=n_cells_flag, n_rows=n_rows, n_rows_flag=n_rows_flag,
+                n_clip=n_clip, n_sat=n_sat, flag_time=flag_time, protected=protected,
+                veto_checked=(veto.n_checked - v_n0) if veto is not None else 0,
+                veto_time=(veto.time_s - v_t0) if veto is not None else 0.0)
+
+
 def run_clean(path, out, cfg: CleanConfig | None = None, verbose: bool = True, report: str | None = None,
-              tmax: float | None = None) -> dict:
+              tmax: float | None = None, nproc: int = 1) -> dict:
     cfg = cfg or CleanConfig()
     t_start = time.time()
     fb = Filterbank(path)
     if verbose:
         print(f"{fb.path}: {fb.nchans} canali, tsamp {fb.tsamp * 1e6:.3g} us, {fb.duration:.1f} s, {fb.nbits} bit")
         print("Primo passaggio: salti di livello")
-    cps = detect_changepoints(fb, cfg, verbose) if cfg.changepoints else None
+    cps = detect_changepoints(fb, cfg, verbose, nproc) if cfg.changepoints else None
     if verbose:
         print("Secondo passaggio: livello e rumore per canale")
-    stats = compute_stats(fb, cfg, cps, verbose)
+    stats = compute_stats(fb, cfg, cps, verbose, nproc)
     mask, reasons = build_mask(fb, stats, cfg)
     if verbose:
         print(f"  canali mascherati: {int(mask.sum())} "
@@ -551,7 +668,6 @@ def run_clean(path, out, cfg: CleanConfig | None = None, verbose: bool = True, r
     K = max(1, int(round(cfg.norm_res / ts)))
     nper = max(ncell, int(round(cfg.chunk / ts)) // ncell * ncell)
     nsamp = fb.nsamp if tmax is None else min(fb.nsamp, int(tmax / ts))
-    rng = np.random.default_rng(cfg.seed)
     live = ~mask
     scale = stats["scale"].copy()
     scale[:, ~live] = 1
@@ -567,75 +683,25 @@ def run_clean(path, out, cfg: CleanConfig | None = None, verbose: bool = True, r
     veto = _DispersionVeto(fb, cfg, live) if cfg.protect else None
     margin = 0 if veto is None else ((veto.sw_max + ncell) // ncell + 1) * ncell
     protected = []
-    with open(out, "wb") as fo:
-        fo.write(write_header(items))
-        for c0 in range(0, nsamp, nper):
-            c1 = min(nsamp, c0 + nper)
-            e0, e1 = max(0, c0 - margin), min(nsamp, c1 + margin)
-            raw_e = fb.read(e0, e1 - e0)
-            z_e = _normalize(raw_e, stats, stats["loc"], scale, e0, K)
-            z_e[:, ~live] = 0
-            off = c0 - e0
-            n = c1 - c0
-            z = z_e[off:off + n]                            # vista sul blocco centrale
-            s0 = c0
-            # celle tempo x canale
-            m = n // ncell
-            if m > 0:
-                zc = z[: m * ncell].reshape(m, ncell, -1)
-                # varianza dalle differenze tra campioni consecutivi: insensibile ai segnali lisci
-                # (un FRB piu' largo di pochi campioni), sensibile al rumore aggiunto dall'RFI
-                v = np.empty((m, zc.shape[2]), np.float32)  # (m, nchan), ~1 per rumore bianco
-                cstep = max(1, CHUNK_SAMPLES // ncell)
-                for j in range(0, m, cstep):                # cache-sized pieces (same result, faster)
-                    dz = np.diff(zc[j:j + cstep], axis=1)
-                    v[j:j + cstep] = 0.5 * (dz * dz).mean(1)
-                vl = v[:, live]
-                med = np.median(vl)
-                sv = MAD2SIG * np.median(np.abs(vl - med))
-                sv = sv if sv > 0 else (vl.std() or 1.0)
-                bad = (v > med + cfg.cell_sigma * sv) & live[None, :]
-                # eventi che coinvolgono molti canali: un FRB brillante e' disperso, l'RFI no
-                if veto is not None:
-                    for keep, info in veto.check(z_e, off, bad, ncell, v):
-                        for c, ra, rb in keep:
-                            bad[ra:rb, c] = False
-                        info["t"] = float((c0 + info.pop("t_top_s")) * ts)
-                        protected.append(info)
-                rows = bad[:, live].mean(1) > cfg.row_frac
-                bad[rows] = live[None, :]
-                nb = int(bad.sum())
-                if nb:
-                    ii, cc = np.nonzero(bad)
-                    zc[ii, :, cc] = rng.standard_normal((nb, ncell)).astype(np.float32)
-                n_cells += int(live.sum()) * m
-                n_cells_flag += nb
-                n_rows += m
-                n_rows_flag += int(rows.sum())
-                flag_time.append((s0 * ts, nb / max(1, int(live.sum()) * m)))
-            if cfg.sample_clip:
-                for a0 in range(0, n, CHUNK_SAMPLES):   # same random numbers, in the same order
-                    zz = z[a0:a0 + CHUNK_SAMPLES]
-                    big = np.abs(zz) > cfg.sample_clip
-                    big[:, ~live] = False
-                    k = int(big.sum())
-                    if k:
-                        zz[big] = rng.standard_normal(k).astype(np.float32)
-                    n_clip += k
-            for a0 in range(0, n, CHUNK_SAMPLES):       # cache-sized pieces (same result, faster)
-                y = z[a0:a0 + CHUNK_SAMPLES] * sig_o + mean_o
-                if fb.nbits != 32:
-                    y = np.rint(y)
-                    n_sat += int(((y < lo) | (y > hi)).sum())
-                    y = np.clip(y, lo, hi)
-                    if fb.nbits < 8:
-                        fo.write(pack_bits(y.astype(np.uint8).ravel(), fb.nbits).tobytes())
-                    else:
-                        fo.write(y.astype(fb.dtype).tobytes())
-                else:
-                    fo.write(y.astype(np.float32).tobytes())
-            if verbose and (c0 // nper) % 50 == 0:
-                print(f"  pulizia: {min(1, c1 / nsamp) * 100:5.1f}%  ({time.time() - t0:.0f} s)", flush=True)
+    veto_checked, veto_time = 0, 0.0
+    header = write_header(items)
+    preallocate(out, header, nsamp * fb.bytes_per_samp)
+    ctx = dict(cfg=cfg, stats=stats, scale=scale, live=live, veto=veto, nsamp=nsamp, nper=nper, margin=margin,
+               ncell=ncell, K=K, mean_o=mean_o, sig_o=sig_o, lo=lo, hi=hi, path=fb.path, hdr_len=len(header),
+               out=str(out))
+    for ib, res in enumerate(run_blocks(_clean_block, range(0, nsamp, nper), nproc, ctx)):
+        n_cells += res["n_cells"]
+        n_cells_flag += res["n_cells_flag"]
+        n_rows += res["n_rows"]
+        n_rows_flag += res["n_rows_flag"]
+        n_clip += res["n_clip"]
+        n_sat += res["n_sat"]
+        flag_time.extend(res["flag_time"])
+        protected.extend(res["protected"])
+        veto_checked += res["veto_checked"]
+        veto_time += res["veto_time"]
+        if verbose and ib % 50 == 0:
+            print(f"  pulizia: {min(1, res['c1'] / nsamp) * 100:5.1f}%  ({time.time() - t0:.0f} s)", flush=True)
 
     ft = np.array(flag_time) if flag_time else np.zeros((0, 2))
     summary = dict(
@@ -651,8 +717,8 @@ def run_clean(path, out, cfg: CleanConfig | None = None, verbose: bool = True, r
         samples_clipped=n_clip, samples_saturated=n_sat,
         frac_saturated=n_sat / max(1, nsamp * fb.nchans),
         protected_events=protected,
-        veto_events_checked=0 if veto is None else veto.n_checked,
-        veto_time_s=0.0 if veto is None else veto.time_s,
+        veto_events_checked=veto_checked,
+        veto_time_s=veto_time, nproc=int(nproc),
         worst_blocks=[dict(t=float(a), frac_cells=float(b)) for a, b in ft[np.argsort(-ft[:, 1])[:20]]] if ft.size else [],
         runtime_s=time.time() - t_start)
     rpath = Path(report) if report else Path(str(out) + ".clean.json")
