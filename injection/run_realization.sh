@@ -21,6 +21,7 @@
 #   CODE    cartella di rfine (default: quella di questo script/..)
 #   FINDER  comando di ricerca SENZA --proc_path (default: quello di produzione qui sotto)
 #   KEEP    1 = non cancellare i .fil intermedi
+#   NPROC   processi per gli step di pulizia (default 1; l'output non dipende da questo numero)
 #   IQRM_BIN, IQRM_ARGS, IQRM_BLOCK   eseguibile, opzioni e blocco [s] per "iqrmr"
 #   RFICLEAN_BIN, RFICLEAN_ARGS       eseguibile e opzioni per "rficlean"
 #   STEPS   ricerche da fare (default "orig step1 step2 step3 step4"). Oltre agli step:
@@ -52,6 +53,8 @@ ORIG=$(readlink -f "$1"); PARAMS=$(readlink -f "$2"); WORK=$3; SEED=${4:-1}
 CODE=${CODE:-$(readlink -f "$(dirname "$0")/..")}
 FINDER=${FINDER:-"python /home/ageminardi/GEM_FRB/FRB_Finder/FRB_HF_Finder.py --telescope MC --boxcar_max 8192 --gold_prob 0.7 --snr_cut 8 --fetch_model a --gpu_id 1 --NOT_mv_analysed --NOT_slack --dm_low 25 --dm_high 700"}
 KEEP=${KEEP:-0}
+NPROC=${NPROC:-1}
+PY="env OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 python3"   # per gli step di pulizia
 IQRM_BIN=${IQRM_BIN:-/home/ageminardi/iqrm_apollo/build/iqrm_apollo/iqrm_apollo_cli}
 IQRM_BLOCK=${IQRM_BLOCK:-1.0}
 RFICLEAN_BIN=${RFICLEAN_BIN:-rficlean}
@@ -125,7 +128,7 @@ if [[ " $STEPS " == *" rficlean "* ]]; then
 fi
 if [[ " $STEPS " == *" zerodm "* ]]; then
     log "filtro a DM zero classico"
-    python3 "$CODE/tools/rfi_commonmode.py" "$(f orig)" "$(f zerodm)" --mode zerodm > "$WORK/logs/zerodm.log" 2>&1
+    $PY "$CODE/tools/rfi_commonmode.py" "$(f orig)" "$(f zerodm)" --mode zerodm --nproc "$NPROC" > "$WORK/logs/zerodm.log" 2>&1
     search zerodm
     rm -f "$(f zerodm)"
 fi
@@ -134,22 +137,22 @@ if [[ ! " $STEPS " =~ \ step[1-4]\  ]]; then
 fi
 
 log "step 1"
-python3 "$CODE/tools/rfi_clean.py" "$(f orig)" "$(f step1)" > "$WORK/logs/step1.log" 2>&1
+$PY "$CODE/tools/rfi_clean.py" "$(f orig)" "$(f step1)" --nproc "$NPROC" > "$WORK/logs/step1.log" 2>&1
 drop orig
 [[ " $STEPS " == *" step1 "* ]] && search step1
 
 log "step 2"
-python3 "$CODE/tools/rfi_periodic.py" "$(f step1)" "$(f step2)" > "$WORK/logs/step2.log" 2>&1
+$PY "$CODE/tools/rfi_periodic.py" "$(f step1)" "$(f step2)" --nproc "$NPROC" > "$WORK/logs/step2.log" 2>&1
 drop step1
 [[ " $STEPS " == *" step2 "* ]] && search step2
 
 log "step 3"
-python3 "$CODE/tools/rfi_impulses.py" "$(f step2)" "$(f step3)" > "$WORK/logs/step3.log" 2>&1
+$PY "$CODE/tools/rfi_impulses.py" "$(f step2)" "$(f step3)" --nproc "$NPROC" > "$WORK/logs/step3.log" 2>&1
 drop step2
 [[ " $STEPS " == *" step3 "* ]] && search step3
 
 log "step 4"
-python3 "$CODE/tools/rfi_commonmode.py" "$(f step3)" "$(f step4)" > "$WORK/logs/step4.log" 2>&1
+$PY "$CODE/tools/rfi_commonmode.py" "$(f step3)" "$(f step4)" --nproc "$NPROC" > "$WORK/logs/step4.log" 2>&1
 drop step3
 [[ " $STEPS " == *" step4 "* ]] && search step4
 drop step4
