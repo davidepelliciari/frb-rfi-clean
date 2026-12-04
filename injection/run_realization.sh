@@ -37,6 +37,9 @@
 #                     dell'autore, "-t 8192 -ft 5 -st 10 -rt 4 -white"); poi la ricerca normale
 #             zerodm  filtro a DM zero classico (Eatough et al. 2009): rfi_commonmode.py --mode zerodm sul file
 #                     iniettato (g = 1 per tutti i canali); poi la ricerca normale
+#             zap_X   ricerca sul file iniettato con i canali elencati in $ZAP_DIR/zap_X.txt esclusi in Heimdall
+#                     (FRB_HF_Finder --flag_file: una riga "primo ultimo" per intervallo di canali, nell'ordine
+#                     del file; almeno due righe). Serve per provare liste di canali, es. da rfifind
 #           Se STEPS non contiene step1..step4 ci si ferma dopo le ricerche sul file iniettato (es.
 #           STEPS=orig per il file di riferimento di solo rumore). Campagna completa:
 #           STEPS="orig presto iqrm step1 step2 step3 step4".
@@ -53,6 +56,7 @@ IQRM_BIN=${IQRM_BIN:-/home/ageminardi/iqrm_apollo/build/iqrm_apollo/iqrm_apollo_
 IQRM_BLOCK=${IQRM_BLOCK:-1.0}
 RFICLEAN_BIN=${RFICLEAN_BIN:-rficlean}
 RFICLEAN_ARGS=${RFICLEAN_ARGS:-"-t 8192 -ft 5 -st 10 -rt 4 -white"}
+ZAP_DIR=${ZAP_DIR:-$(dirname "$PARAMS")}
 STEPS=${STEPS:-"orig step1 step2 step3 step4"}
 OBS=$(basename "$(dirname "$ORIG")"); NAME=$(basename "$ORIG")
 [[ "$NAME" == *_processed.fil ]] || NAME="${NAME%.fil}_processed.fil"
@@ -90,6 +94,15 @@ python3 "$CODE/injection/inject_frb.py" --fil "$ORIG" --params "$PARAMS" --out "
 [[ " $STEPS " == *" orig "* ]] && search orig
 baseline presto PRESTO
 baseline iqrm IQRM
+for s in $STEPS; do
+    [[ "$s" == zap_* ]] || continue
+    zf=$(readlink -f "$ZAP_DIR/$s.txt")
+    [ -s "$zf" ] || { log "ERRORE: manca il file dei canali $ZAP_DIR/$s.txt"; exit 1; }
+    [ "$(grep -c . "$zf")" -ge 2 ] || { log "ERRORE: $zf deve avere almeno due righe"; exit 1; }
+    ln -sf "$(f orig)" "$(f "$s")"
+    search "$s" --flag_file "$zf"
+    rm -f "$(f "$s")"
+done
 if [[ " $STEPS " == *" iqrmr "* ]]; then
     read -r NCH NBLK NCH10 < <(python3 -c "
 import sys; sys.path.insert(0, '$CODE')
